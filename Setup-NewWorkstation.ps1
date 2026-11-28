@@ -37,7 +37,9 @@
       uspelo, skripta NAMENOMA ostane na disku - poganjaj jo znova, dokler
       se ne izpise "Setup koncan" brez opozoril.
 .OPOMBA
-    Pozeni preko Zazeni-Setup.bat ali direktno v PowerShell kot Administrator.
+    Pozeni preko Zazeni-Setup.bat, direktno v PowerShell kot Administrator,
+    ali kot enovrsticnik (PowerShell kot Administrator):
+      irm https://raw.githubusercontent.com/matic711/HelpDeskTool/claude/workstation-setup-script-jk37ss/Setup-NewWorkstation.ps1 | iex
     Dnevnik: $env:ProgramData\Setup-Workstation\setup.log
 #>
 
@@ -55,6 +57,11 @@ $maxWindowsUpdateCycles = 6
 $updateCycleTimeoutMin  = 120   # najvec toliko minut na en krog Get-WindowsUpdate
 $bootstrapTimeoutMin    = 15    # najvec toliko minut za namestitev PSWindowsUpdate modula
 
+# Ce poganjas skripto kot "irm <url> | iex" enovrsticnik (ni lokalne .ps1
+# datoteke), se po tem URL-ju ponovno prenese ob dvigu na admin in ob
+# prestavitvi na fiksno lokacijo - ce poganjas lokalno .ps1 datoteko, to ni potrebno.
+$ScriptUrl = "https://raw.githubusercontent.com/matic711/HelpDeskTool/claude/workstation-setup-script-jk37ss/Setup-NewWorkstation.ps1"
+
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
@@ -62,7 +69,11 @@ try {
 # --- Preveri admin pravice, ce ni, se ponovno zazeni kot admin ---
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host "Skripta potrebuje admin pravice - ponovni zagon..." -ForegroundColor Yellow
-    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    if ($PSCommandPath) {
+        Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    } else {
+        Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -Command `"irm '$ScriptUrl' | iex`""
+    }
     exit
 }
 
@@ -76,17 +87,27 @@ function Write-Log {
 
 # --- Ce skripta se ne tece iz fiksne lokacije, se tja prekopira in znova zazene ---
 # (resitev za primer, ko je izvorna .ps1/.bat v Downloads/USB in jo uporabnik
-#  po zagonu pobrise ali odklopi pogon - resume po restartu bi sicer odpovedal)
-if (-not (Test-Path -LiteralPath $stateFile) -and $PSCommandPath -and ($PSCommandPath -ine $workingCopy)) {
+#  po zagonu pobrise ali odklopi pogon - resume po restartu bi sicer odpovedal.
+#  Enako velja, ce je skripta pognana kot "irm <url> | iex" enovrsticnik - takrat
+#  ni lokalne datoteke, zato se sveza kopija prenese kar iz $ScriptUrl.)
+if (-not (Test-Path -LiteralPath $stateFile) -and ($PSCommandPath -ine $workingCopy)) {
     Write-Host "Prvi zagon - prestavljam skripto na fiksno lokacijo ($stateDir)..." -ForegroundColor Cyan
     try {
-        Copy-Item -LiteralPath $PSCommandPath -Destination $workingCopy -Force
+        $siblingBat         = $null
+        $originalScriptPath = $null
 
-        $sourceDir   = Split-Path -Parent $PSCommandPath
-        $scriptName  = Split-Path -Leaf $PSCommandPath
-        $siblingBat  = Get-ChildItem -Path $sourceDir -Filter "*.bat" -ErrorAction SilentlyContinue |
-            Where-Object { (Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue) -match [regex]::Escape($scriptName) } |
-            Select-Object -First 1 -ExpandProperty FullName
+        if ($PSCommandPath) {
+            Copy-Item -LiteralPath $PSCommandPath -Destination $workingCopy -Force
+            $sourceDir  = Split-Path -Parent $PSCommandPath
+            $scriptName = Split-Path -Leaf $PSCommandPath
+            $siblingBat = Get-ChildItem -Path $sourceDir -Filter "*.bat" -ErrorAction SilentlyContinue |
+                Where-Object { (Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue) -match [regex]::Escape($scriptName) } |
+                Select-Object -First 1 -ExpandProperty FullName
+            $originalScriptPath = $PSCommandPath
+        } else {
+            Write-Host " -> Tece preko 'irm | iex' (ni lokalne datoteke) - prenasam svezo kopijo iz $ScriptUrl ..." -ForegroundColor Cyan
+            Invoke-WebRequest -Uri $ScriptUrl -OutFile $workingCopy -UseBasicParsing
+        }
 
         $runAsUser = "$env:USERDOMAIN\$env:USERNAME"
 
@@ -98,13 +119,13 @@ if (-not (Test-Path -LiteralPath $stateFile) -and $PSCommandPath -and ($PSComman
             AppsDone           = $false
             PdfDefaultDone     = $false
             SystemScanDone     = $false
-            OriginalScriptPath = $PSCommandPath
+            OriginalScriptPath = $originalScriptPath
             OriginalBatPath    = $siblingBat
             RunAsUser          = $runAsUser
         }
         $initialState | ConvertTo-Json | Set-Content -Path $stateFile -Force -Encoding UTF8
 
-        Write-Log "Skripta prestavljena iz '$PSCommandPath' na '$workingCopy'. RunAsUser=$runAsUser"
+        Write-Log "Skripta prestavljena na '$workingCopy' (vir: $(if ($PSCommandPath) { $PSCommandPath } else { $ScriptUrl })). RunAsUser=$runAsUser"
         Start-Process powershell.exe -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$workingCopy`""
         exit
     } catch {

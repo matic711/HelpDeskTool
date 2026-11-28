@@ -18,6 +18,8 @@
     Po koncu izpise povzetek v (se odprto) PowerShell okno in nato pobrise
     svojo delovno kopijo, log in stanje s tega racunalnika - izvirnih
     datotek na USB kljucku/deljeni mapi se to NE dotika.
+    Lahko jo pozenes tudi kot enovrsticnik (PowerShell kot Administrator):
+      irm https://raw.githubusercontent.com/matic711/HelpDeskTool/claude/workstation-setup-script-jk37ss/Remont.ps1 | iex
 
     Pred prvim iskanjem Windows Update se "ogreje" WU (pocisti morebitno
     "pause" stanje, ponovno zazene WU storitve in sprozi isti scan kot
@@ -42,13 +44,22 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
 
+# Ce poganjas skripto kot "irm <url> | iex" enovrsticnik (ni lokalne .ps1
+# datoteke), se po tem URL-ju ponovno prenese ob dvigu na admin in ob
+# prestavitvi na fiksno lokacijo - ce poganjas lokalno .ps1 datoteko, to ni potrebno.
+$ScriptUrl = "https://raw.githubusercontent.com/matic711/HelpDeskTool/claude/workstation-setup-script-jk37ss/Remont.ps1"
+
 # --- Preveri admin pravice, ce ni, se ponovno zazeni kot admin ---
 # (brez tega bi vecina korakov - restore point, DISM, Optimize-Volume, Windows
 #  Update - tiho spodletela in se z $ErrorActionPreference "Continue" izpisala
 #  kot kup napak, namesto da se pravilno izvedejo)
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host "Skripta potrebuje admin pravice - ponovni zagon..." -ForegroundColor Yellow
-    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    if ($PSCommandPath) {
+        Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    } else {
+        Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -Command `"irm '$ScriptUrl' | iex`""
+    }
     exit
 }
 
@@ -62,11 +73,18 @@ New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
 # --- Ce skripta se ne tece iz fiksne lokacije, se tja prekopira in znova zazene ---
 # (kljucno, ce tece z USB kljucka, ki ga med remontom nesete na naslednji
 #  racunalnik - drugace bi resume po restartu odpovedal, poleg tega bi si
-#  vec hkratnih remontov delilo isto stanje/log na istem kljucku)
-if (-not (Test-Path -LiteralPath $stateFile) -and $PSCommandPath -and ($PSCommandPath -ine $workingCopy)) {
+#  vec hkratnih remontov delilo isto stanje/log na istem kljucku. Enako velja,
+#  ce je skripta pognana kot "irm <url> | iex" - takrat ni lokalne datoteke,
+#  zato se sveza kopija prenese kar iz $ScriptUrl.)
+if (-not (Test-Path -LiteralPath $stateFile) -and ($PSCommandPath -ine $workingCopy)) {
     Write-Host "Prvi zagon - prestavljam skripto na fiksno lokacijo ($stateDir)..." -ForegroundColor Cyan
     try {
-        Copy-Item -LiteralPath $PSCommandPath -Destination $workingCopy -Force
+        if ($PSCommandPath) {
+            Copy-Item -LiteralPath $PSCommandPath -Destination $workingCopy -Force
+        } else {
+            Write-Host " -> Tece preko 'irm | iex' (ni lokalne datoteke) - prenasam svezo kopijo iz $ScriptUrl ..." -ForegroundColor Cyan
+            Invoke-WebRequest -Uri $ScriptUrl -OutFile $workingCopy -UseBasicParsing
+        }
         Start-Process powershell.exe -ArgumentList "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$workingCopy`""
         exit
     } catch {
