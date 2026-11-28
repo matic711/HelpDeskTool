@@ -39,7 +39,7 @@
 .OPOMBA
     Pozeni preko Zazeni-Setup.bat, direktno v PowerShell kot Administrator,
     ali kot enovrsticnik (PowerShell kot Administrator):
-      irm https://raw.githubusercontent.com/matic711/HelpDeskTool/claude/workstation-setup-script-jk37ss/Setup-NewWorkstation.ps1 | iex
+      irm https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Setup-NewWorkstation.ps1 | iex
     Dnevnik: $env:ProgramData\Setup-Workstation\setup.log
 #>
 
@@ -60,7 +60,7 @@ $bootstrapTimeoutMin    = 15    # najvec toliko minut za namestitev PSWindowsUpd
 # Ce poganjas skripto kot "irm <url> | iex" enovrsticnik (ni lokalne .ps1
 # datoteke), se po tem URL-ju ponovno prenese ob dvigu na admin in ob
 # prestavitvi na fiksno lokacijo - ce poganjas lokalno .ps1 datoteko, to ni potrebno.
-$ScriptUrl = "https://raw.githubusercontent.com/matic711/HelpDeskTool/claude/workstation-setup-script-jk37ss/Setup-NewWorkstation.ps1"
+$ScriptUrl = "https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Setup-NewWorkstation.ps1"
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12

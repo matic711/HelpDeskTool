@@ -19,7 +19,7 @@
     svojo delovno kopijo, log in stanje s tega racunalnika - izvirnih
     datotek na USB kljucku/deljeni mapi se to NE dotika.
     Lahko jo pozenes tudi kot enovrsticnik (PowerShell kot Administrator):
-      irm https://raw.githubusercontent.com/matic711/HelpDeskTool/claude/workstation-setup-script-jk37ss/Remont.ps1 | iex
+      irm https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Remont.ps1 | iex
 
     Pred prvim iskanjem Windows Update se "ogreje" WU (pocisti morebitno
     "pause" stanje, ponovno zazene WU storitve in sprozi isti scan kot
@@ -47,7 +47,7 @@ try {
 # Ce poganjas skripto kot "irm <url> | iex" enovrsticnik (ni lokalne .ps1
 # datoteke), se po tem URL-ju ponovno prenese ob dvigu na admin in ob
 # prestavitvi na fiksno lokacijo - ce poganjas lokalno .ps1 datoteko, to ni potrebno.
-$ScriptUrl = "https://raw.githubusercontent.com/matic711/HelpDeskTool/claude/workstation-setup-script-jk37ss/Remont.ps1"
+$ScriptUrl = "https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Remont.ps1"
 
 # --- Preveri admin pravice, ce ni, se ponovno zazeni kot admin ---
 # (brez tega bi vecina korakov - restore point, DISM, Optimize-Volume, Windows
