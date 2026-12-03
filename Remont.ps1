@@ -21,10 +21,12 @@
     Lahko jo pozenes tudi kot enovrsticnik (PowerShell kot Administrator):
       irm https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Remont.ps1 | iex
 
-    Pred prvim iskanjem Windows Update se "ogreje" WU (pocisti morebitno
-    "pause" stanje, ponovno zazene WU storitve in sprozi isti scan kot
-    gumb "Preveri za posodobitve" v Nastavitvah preko UsoClient.exe) - brez
-    tega lahko stari WUA COM API, ki ga PSWindowsUpdate uporablja, na dolgo
+    Windows Update (korak 4) tece NEPOSREDNO preko Windows Update Agent COM
+    API (Microsoft.Update.Session) - brez PSWindowsUpdate modula in s tem
+    brez odvisnosti od PSGallery/NuGet/internetne namestitve modula. Pred
+    prvim iskanjem se "ogreje" WU (pocisti morebitno "pause" stanje, ponovno
+    zazene WU storitve in sprozi isti scan kot gumb "Preveri za posodobitve"
+    v Nastavitvah preko UsoClient.exe) - brez tega lahko WUA COM API na dolgo
     neposodobljenem racunalniku vrne "ni posodobitev", ceprav jih je veliko.
 
 .VARNOSTNE OMEJITVE (namensko - NE spreminjaj)
@@ -148,11 +150,11 @@ function Invoke-WithTimeout {
     }
 }
 
-# PSWindowsUpdate se naslanja na Windows Update Agent COM API, ki se v
-# navadnem Start-Job ozadnjem opravilu pogosto tiho ne inicializira pravilno
-# (napacen COM apartment kontekst) - Get-WindowsUpdate v Start-Job lahko
-# tiho ne naredi nicesar, ne da bi vrgel vidno napako. Zato Windows Update
-# specificno pozenemo v pravem LOCENEM powershell.exe procesu, ki ga v
+# Windows Update Agent COM API (Microsoft.Update.Session) se v navadnem
+# Start-Job ozadnjem opravilu pogosto tiho ne inicializira pravilno (napacen
+# COM apartment kontekst) - klici znotraj Start-Job bi lahko tiho ne naredili
+# nicesar, ne da bi vrgli vidno napako. Zato Windows Update specificno
+# pozenemo v pravem LOCENEM powershell.exe procesu, ki ga v
 # primeru obviselosti prekinemo s Stop-Process.
 function Invoke-IsolatedScript {
     param([string]$ScriptText, [int]$TimeoutSec, [string]$JobName = "Job")
@@ -404,66 +406,84 @@ if ($startStep -le 3) {
 if ($startStep -le 4) {
     Log "`n--- 4. Windows Update ---" "Yellow"
 
-    $pswuAvailable = [bool](Get-Module -ListAvailable -Name PSWindowsUpdate)
-    if (-not $pswuAvailable) {
-        Log "  Modul PSWindowsUpdate ni nalozen - pripravljam neinteraktivno (do 15 min)..." "Gray"
-        $bootstrapScript = @'
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-if (-not (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue)) {
-    Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Confirm:$false | Out-Null
-}
-if ((Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue).InstallationPolicy -ne 'Trusted') {
-    Set-PSRepository -Name PSGallery -InstallationPolicy Trusted -ErrorAction SilentlyContinue
-}
-Install-Module PSWindowsUpdate -Force -Confirm:$false -Scope AllUsers -SkipPublisherCheck -ErrorAction Stop
-$__isoStatus = "OK"
-'@
-        $boot = Invoke-IsolatedScript -ScriptText $bootstrapScript -TimeoutSec 900 -JobName "PSWindowsUpdate-Bootstrap"
-        if ($boot.TimedOut) {
-            Log "  Namestitev PSWindowsUpdate se je zataknila in je bila prekinjena - Windows Update bo preskocen." "Red"
-        } elseif ($boot.Status -ne "OK") {
-            Log "  Namestitev PSWindowsUpdate ni uspela: $($boot.Status)" "Red"
-        }
-        $pswuAvailable = [bool](Get-Module -ListAvailable -Name PSWindowsUpdate)
+    Invoke-WindowsUpdateWarmup
+    Log "  Iscem in namescam posodobitve (vkljucno z opcijskimi/gonilniki, do 2 uri, nato preskocim)..." "Gray"
+    $wuPassScript = @'
+$svcId = "7971f918-a847-4430-9279-4a52d1efe18d"
+try {
+    $svcManager = New-Object -ComObject Microsoft.Update.ServiceManager
+    $svcManager.ClientApplicationID = "Remont"
+    $svcManager.AddService2($svcId, 7, "") | Out-Null
+} catch {}
+
+$updateSession = New-Object -ComObject Microsoft.Update.Session
+$updateSession.ClientApplicationID = "Remont"
+
+function Install-PendingUpdates($searchResult) {
+    $toDownload = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $searchResult.Updates) {
+        try { if (-not $u.EulaAccepted) { $u.AcceptEula() | Out-Null } } catch {}
+        $toDownload.Add($u) | Out-Null
     }
+    $downloader = $updateSession.CreateUpdateDownloader()
+    $downloader.Updates = $toDownload
+    $downloadResult = $downloader.Download()
 
-    if ($pswuAvailable) {
-        Invoke-WindowsUpdateWarmup
-        Log "  Iscem in namescam posodobitve (vkljucno z opcijskimi/gonilniki, do 2 uri, nato preskocim)..." "Gray"
-        $wuPassScript = @'
-Import-Module PSWindowsUpdate -ErrorAction Stop
-$wuCmd = Get-Command Get-WindowsUpdate
-$extra = @{}
-if ($wuCmd.Parameters.Keys -contains 'IncludeDrivers') { $extra['IncludeDrivers'] = $true }
+    $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $toDownload) { if ($u.IsDownloaded) { $toInstall.Add($u) | Out-Null } }
 
-$pending = Get-WindowsUpdate -AcceptAll @extra -ErrorAction SilentlyContinue
-if (-not $pending) {
+    if ($toInstall.Count -eq 0) {
+        return "DOWNLOAD_FAILED (najdenih=$($searchResult.Updates.Count) downloadResultCode=$($downloadResult.ResultCode))"
+    }
+    $installer = $updateSession.CreateUpdateInstaller()
+    $installer.Updates = $toInstall
+    $installResult = $installer.Install()
+    if ($installResult.ResultCode -eq 2 -or $installResult.ResultCode -eq 3) {
+        return "INSTALLED (najdenih=$($searchResult.Updates.Count) namescenih=$($toInstall.Count) rebootRequired=$($installResult.RebootRequired))"
+    }
+    return "INSTALL_FAILED (resultCode=$($installResult.ResultCode) hresult=$($installResult.HResult))"
+}
+
+$updateSearcher = $updateSession.CreateUpdateSearcher()
+try {
+    $updateSearcher.ServerSelection = 3
+    $updateSearcher.ServiceID = $svcId
+} catch {}
+
+$searchResult = $null
+try {
+    $searchResult = $updateSearcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+} catch {
+    $updateSearcher = $updateSession.CreateUpdateSearcher()
+    $searchResult = $updateSearcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+}
+
+if (-not $searchResult -or $searchResult.Updates.Count -eq 0) {
     $__isoStatus = "NO_UPDATES"
 } else {
-    Get-WindowsUpdate -Install -AcceptAll -AutoReboot:$false -IgnoreReboot -Confirm:$false @extra -ErrorAction SilentlyContinue | Out-Null
-    $__isoStatus = "INSTALLED"
+    $__isoStatus = Install-PendingUpdates $searchResult
 }
 
 try {
-    if ($wuCmd.Parameters.Keys -contains 'Category') {
-        $driverPending = Get-WindowsUpdate -Category "Drivers" -AcceptAll -ErrorAction SilentlyContinue
-        if ($driverPending) {
-            Get-WindowsUpdate -Category "Drivers" -Install -AcceptAll -AutoReboot:$false -IgnoreReboot -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-        }
+    $driverSearcher = $updateSession.CreateUpdateSearcher()
+    try {
+        $driverSearcher.ServerSelection = 3
+        $driverSearcher.ServiceID = $svcId
+    } catch {}
+    $driverSearch = $driverSearcher.Search("IsInstalled=0 and IsHidden=0 and Type='Driver'")
+    if ($driverSearch -and $driverSearch.Updates.Count -gt 0) {
+        Install-PendingUpdates $driverSearch | Out-Null
     }
 } catch {}
 '@
-        $wuResult = Invoke-IsolatedScript -ScriptText $wuPassScript -TimeoutSec 7200 -JobName "WindowsUpdate-Install"
-        if ($wuResult.TimedOut) {
-            Log "  Windows Update se je zataknil in je bil prekinjen - preveri rocno v Nastavitvah." "Red"
-        } elseif ($wuResult.Status -notin @("INSTALLED", "NO_UPDATES")) {
-            Log "  Windows Update je vrnil napako: $($wuResult.Status)" "Red"
-        } else {
-            Add-Content -Path $logPath -Value "Windows Update rezultat: $($wuResult.Status)" -Encoding UTF8
-            Log "  Windows Update koncan ($($wuResult.Status))." "Green"
-        }
+    $wuResult = Invoke-IsolatedScript -ScriptText $wuPassScript -TimeoutSec 7200 -JobName "WindowsUpdate-Install"
+    if ($wuResult.TimedOut) {
+        Log "  Windows Update se je zataknil in je bil prekinjen - preveri rocno v Nastavitvah." "Red"
+    } elseif ($wuResult.Status -notlike "INSTALLED*" -and $wuResult.Status -ne "NO_UPDATES") {
+        Log "  Windows Update je vrnil napako: $($wuResult.Status)" "Red"
     } else {
-        Log "  PSWindowsUpdate ni na voljo - preveri posodobitve rocno v Nastavitvah." "Red"
+        Add-Content -Path $logPath -Value "Windows Update rezultat: $($wuResult.Status)" -Encoding UTF8
+        Log "  Windows Update koncan ($($wuResult.Status))." "Green"
     }
 
     if (Test-PendingReboot) {

@@ -2,17 +2,20 @@
 .SYNOPSIS
     Setup skripta za novo delovno postajo - koncna verzija.
 .OPIS
-    - Namesti/zaupa PSGallery+NuGet neinteraktivno in preveri Windows Update
-      (vkljucno z opcijskimi posodobitvami in gonilniki) v zankah (vec krogov),
-      dokler ni na voljo vec posodobitev ali dokler ni dosezena varnostna
-      omejitev - vsak krog tece v LOCENEM procesu s casovno omejitvijo, da
-      se skripta ne more "zatakniti" na obviseli namestitvi
+    - Preveri in namesti Windows Update NEPOSREDNO preko Windows Update Agent
+      COM API (Microsoft.Update.Session) - brez PSWindowsUpdate modula in s
+      tem brez odvisnosti od PSGallery/NuGet/internetne namestitve modula,
+      kar je bil v praksi sam po sebi vir obvisele/neuspele namestitve - v
+      zankah (vec krogov), dokler ni na voljo vec posodobitev ali dokler ni
+      dosezena varnostna omejitev; vsak krog tece v LOCENEM procesu s casovno
+      omejitvijo, da se skripta ne more "zatakniti". Vkljucuje tudi locen
+      "best effort" prehod za opcijske/gonilniske posodobitve preko Microsoft
+      Update storitve.
     - Pred prvim krogom "ogreje" Windows Update (pocisti morebitno "pause"
       stanje, ponovno zazene WU storitve in sprozi isti scan kot gumb
       "Preveri za posodobitve" v Nastavitvah preko UsoClient.exe) - brez tega
-      lahko stari WUA COM API, ki ga PSWindowsUpdate uporablja, na sveze
-      namescenem racunalniku vrne "ni posodobitev", ceprav jih je v resnici
-      veliko
+      lahko WUA COM API na sveze namescenem racunalniku vrne "ni posodobitev",
+      ceprav jih je v resnici veliko
     - Ce je po katerem koli krogu Windows Update potreben restart, se
       skripta registrira za samodejno nadaljevanje po restartu in racunalnik
       ponovno zazene; po restartu nadaljuje NATANCNO tam, kjer je ostala
@@ -54,8 +57,7 @@ $stateFile              = "$stateDir\state.json"
 $logFile                = "$stateDir\setup.log"
 $workingCopy            = "$stateDir\Setup-NewWorkstation.ps1"
 $maxWindowsUpdateCycles = 6
-$updateCycleTimeoutMin  = 120   # najvec toliko minut na en krog Get-WindowsUpdate
-$bootstrapTimeoutMin    = 15    # najvec toliko minut za namestitev PSWindowsUpdate modula
+$updateCycleTimeoutMin  = 120   # najvec toliko minut na en krog iskanja/namescanja posodobitev
 
 # Ce poganjas skripto kot "irm <url> | iex" enovrsticnik (ni lokalne .ps1
 # datoteke), se po tem URL-ju ponovno prenese ob dvigu na admin in ob
@@ -235,12 +237,12 @@ function Unregister-ResumeTask {
 }
 
 # --- Poganjanje kode v LOCENEM procesu (ne Start-Job!) s casovno omejitvijo ---
-# PSWindowsUpdate se naslanja na Windows Update Agent COM API, ki se v
-# navadnem Start-Job ozadnjem opravilu pogosto tiho ne inicializira pravilno
-# (napacen COM apartment kontekst) - zato Get-WindowsUpdate v Start-Job
-# znotraj lahko vrne "nic" v vsakem krogu, ne da bi kdaj vrgel vidno napako.
-# Resitev: pravi loceni powershell.exe proces (kot pri navadnem rocnem
-# zagonu), ki ga nadzorujemo s Stop-Process, ce presega casovno omejitev.
+# Windows Update Agent COM API (Microsoft.Update.Session) se v navadnem
+# Start-Job ozadnjem opravilu pogosto tiho ne inicializira pravilno (napacen
+# COM apartment kontekst) - zato bi klici znotraj Start-Job lahko vrnili
+# "nic" v vsakem krogu, ne da bi kdaj vrgli vidno napako. Resitev: pravi
+# loceni powershell.exe proces (kot pri navadnem rocnem zagonu), ki ga
+# nadzorujemo s Stop-Process, ce presega casovno omejitev.
 function Invoke-IsolatedScript {
     param([string]$ScriptText, [int]$TimeoutSec, [string]$JobName = "Job")
     # Vse spodaj je namensko v enem velikem try/catch - ce karkoli nepricakovano
@@ -301,8 +303,8 @@ function Test-PendingReboot {
 }
 
 # --- "Ogrevanje" Windows Update, preden zacnemo iskati posodobitve ---
-# Na sveze namescenem/dolgo neposodobljenem racunalniku stari WUA COM API
-# (ki ga PSWindowsUpdate uporablja) pogosto vrne "ni posodobitev", dokler se
+# Na sveze namescenem/dolgo neposodobljenem racunalniku WUA COM API
+# pogosto vrne "ni posodobitev", dokler se
 # ne izvede vsaj en "pravi" scan - tak, kot ga sprozi gumb "Preveri za
 # posodobitve" v Nastavitvah preko Update Orchestrator Service (USO). Poleg
 # tega lahko po slikanju/sysprep-u (sploh ob napacni uri med pripravo) ostane
@@ -338,43 +340,81 @@ $__isoStatus = "OK"
     }
 }
 
-$bootstrapScript = @'
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-if (-not (Get-PackageProvider -Name NuGet -ListAvailable -ErrorAction SilentlyContinue)) {
-    Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Confirm:$false | Out-Null
-}
-if ((Get-PSRepository -Name PSGallery -ErrorAction SilentlyContinue).InstallationPolicy -ne 'Trusted') {
-    Set-PSRepository -Name PSGallery -InstallationPolicy Trusted -ErrorAction SilentlyContinue
-}
-Install-Module PSWindowsUpdate -Force -Confirm:$false -Scope AllUsers -SkipPublisherCheck -ErrorAction Stop
-$__isoStatus = "OK"
-'@
-
+# Neposredna COM avtomatizacija Windows Update Agent-a (Microsoft.Update.Session) -
+# ISTI mehanizem, ki ga interno uporablja tudi PSWindowsUpdate, a brez vmesnega
+# modula (brez PSGallery/NuGet/internetne namestitve modula, ki je bila sama po
+# sebi vir obvisele/neuspele namestitve). COM objekt je del vsake Windows
+# namestitve - nic ni treba prenesti ali namestiti pred uporabo.
 $wuPassScript = @'
-Import-Module PSWindowsUpdate -ErrorAction Stop
-try { Add-WUServiceManager -ServiceID "7971f918-a847-4430-9279-4a52d1efe18d" -Confirm:$false -ErrorAction SilentlyContinue | Out-Null } catch {}
+$svcId = "7971f918-a847-4430-9279-4a52d1efe18d"
+try {
+    $svcManager = New-Object -ComObject Microsoft.Update.ServiceManager
+    $svcManager.ClientApplicationID = "Setup-NewWorkstation"
+    $svcManager.AddService2($svcId, 7, "") | Out-Null
+} catch {}
 
-$wuCmd = Get-Command Get-WindowsUpdate
-$extra = @{}
-if ($wuCmd.Parameters.Keys -contains 'IncludeDrivers') { $extra['IncludeDrivers'] = $true }
+$updateSession = New-Object -ComObject Microsoft.Update.Session
+$updateSession.ClientApplicationID = "Setup-NewWorkstation"
 
-$pending = Get-WindowsUpdate -MicrosoftUpdate -AcceptAll @extra -ErrorAction SilentlyContinue
-if (-not $pending) {
+function Install-PendingUpdates($searchResult) {
+    $toDownload = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $searchResult.Updates) {
+        try { if (-not $u.EulaAccepted) { $u.AcceptEula() | Out-Null } } catch {}
+        $toDownload.Add($u) | Out-Null
+    }
+    $downloader = $updateSession.CreateUpdateDownloader()
+    $downloader.Updates = $toDownload
+    $downloadResult = $downloader.Download()
+
+    $toInstall = New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach ($u in $toDownload) { if ($u.IsDownloaded) { $toInstall.Add($u) | Out-Null } }
+
+    if ($toInstall.Count -eq 0) {
+        return "DOWNLOAD_FAILED (najdenih=$($searchResult.Updates.Count) downloadResultCode=$($downloadResult.ResultCode))"
+    }
+    $installer = $updateSession.CreateUpdateInstaller()
+    $installer.Updates = $toInstall
+    $installResult = $installer.Install()
+    # ResultCode: 2=Succeeded, 3=SucceededWithErrors - oboje stejemo kot uspeh
+    if ($installResult.ResultCode -eq 2 -or $installResult.ResultCode -eq 3) {
+        return "INSTALLED (najdenih=$($searchResult.Updates.Count) namescenih=$($toInstall.Count) rebootRequired=$($installResult.RebootRequired))"
+    }
+    return "INSTALL_FAILED (resultCode=$($installResult.ResultCode) hresult=$($installResult.HResult))"
+}
+
+$updateSearcher = $updateSession.CreateUpdateSearcher()
+try {
+    $updateSearcher.ServerSelection = 3   # ssOthers - preko registrirane storitve (Microsoft Update) zgoraj
+    $updateSearcher.ServiceID = $svcId
+} catch {}
+
+$searchResult = $null
+try {
+    $searchResult = $updateSearcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+} catch {
+    # Ce iskanje preko Microsoft Update storitve spodleti, poskusi se enkrat
+    # z navadnim/privzetim iskalnikom (osnovni Windows Update, brez Office/itd.).
+    $updateSearcher = $updateSession.CreateUpdateSearcher()
+    $searchResult = $updateSearcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+}
+
+if (-not $searchResult -or $searchResult.Updates.Count -eq 0) {
     $__isoStatus = "NO_UPDATES"
 } else {
-    Get-WindowsUpdate -MicrosoftUpdate -Install -AcceptAll -AutoReboot:$false -IgnoreReboot -Confirm:$false @extra -ErrorAction SilentlyContinue | Out-Null
-    $__isoStatus = "INSTALLED"
+    $__isoStatus = Install-PendingUpdates $searchResult
 }
 
-# Opcijske/gonilniske posodobitve: privzeto niso vkljucene v obicajen WU
-# nabor, zato jih (ce jih ta razlicica PSWindowsUpdate podpira) preverimo
-# se posebej - to je "best effort" in ne sme vplivati na status zgoraj.
+# Opcijske/gonilniske posodobitve: locen "best effort" prehod (drugacen Type
+# v iskalnem kriteriju), ki ne sme vplivati na status zgoraj, ce spodleti.
 try {
-    if ($wuCmd.Parameters.Keys -contains 'Category') {
-        $driverPending = Get-WindowsUpdate -MicrosoftUpdate -Category "Drivers" -AcceptAll -ErrorAction SilentlyContinue
-        if ($driverPending) {
-            Get-WindowsUpdate -MicrosoftUpdate -Category "Drivers" -Install -AcceptAll -AutoReboot:$false -IgnoreReboot -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
-        }
+    $driverSearcher = $updateSession.CreateUpdateSearcher()
+    try {
+        $driverSearcher.ServerSelection = 3
+        $driverSearcher.ServiceID = $svcId
+    } catch {}
+    $driverSearch = $driverSearcher.Search("IsInstalled=0 and IsHidden=0 and Type='Driver'")
+    if ($driverSearch -and $driverSearch.Updates.Count -gt 0) {
+        Install-PendingUpdates $driverSearch | Out-Null
     }
 } catch {}
 '@
@@ -386,11 +426,13 @@ function Invoke-WindowsUpdatePass {
         return [PSCustomObject]@{ TimedOut = $true; UpdatesFound = $false; NoUpdates = $false; IsError = $false; Status = "TIMEOUT" }
     }
     Write-Log "Windows Update krog rezultat: $($iso.Status)"
+    $isInstalled = $iso.Status -like "INSTALLED*"
+    $isNoUpdates = $iso.Status -eq "NO_UPDATES"
     return [PSCustomObject]@{
         TimedOut     = $false
-        UpdatesFound = ($iso.Status -eq "INSTALLED")
-        NoUpdates    = ($iso.Status -eq "NO_UPDATES")
-        IsError      = ($iso.Status -notin @("INSTALLED", "NO_UPDATES"))
+        UpdatesFound = $isInstalled
+        NoUpdates    = $isNoUpdates
+        IsError      = (-not $isInstalled -and -not $isNoUpdates)
         Status       = $iso.Status
     }
 }
@@ -416,31 +458,10 @@ function Get-WingetPath {
 if (-not $state.WindowsUpdateDone) {
     Write-Host "`n[1/6] Windows Update" -ForegroundColor Cyan
 
-    $pswuAvailable = [bool](Get-Module -ListAvailable -Name PSWindowsUpdate)
-    if (-not $pswuAvailable) {
-        Write-Host " -> Pripravljam PSWindowsUpdate modul (PSGallery/NuGet, neinteraktivno)..." -ForegroundColor Yellow
-        $boot = Invoke-IsolatedScript -ScriptText $bootstrapScript -TimeoutSec ($bootstrapTimeoutMin * 60) -JobName "PSWindowsUpdate-Bootstrap"
-        if ($boot.TimedOut) {
-            Write-Host "Namestitev PSWindowsUpdate se je zataknila in je bila prekinjena." -ForegroundColor Red
-            Write-Log "PSWindowsUpdate bootstrap TIMEOUT." "WARN"
-        } elseif ($boot.Status -ne "OK") {
-            Write-Host "Namestitev PSWindowsUpdate ni uspela: $($boot.Status)" -ForegroundColor Red
-            Write-Log "PSWindowsUpdate bootstrap NEUSPESEN: $($boot.Status)" "WARN"
-        } else {
-            Write-Log "PSWindowsUpdate bootstrap uspesen."
-        }
-        $pswuAvailable = [bool](Get-Module -ListAvailable -Name PSWindowsUpdate)
-    }
+    Invoke-WindowsUpdateWarmup
+    $wuHadError = $false
 
-    if (-not $pswuAvailable) {
-        Write-Host "PSWindowsUpdate ni na voljo - poskusil bom znova ob naslednjem zagonu skripte." -ForegroundColor Yellow
-        Write-Log "PSWindowsUpdate ni na voljo - Windows Update korak NI oznacen kot koncan." "WARN"
-    } else {
-        Import-Module PSWindowsUpdate -ErrorAction SilentlyContinue
-        Invoke-WindowsUpdateWarmup
-        $wuHadError = $false
-
-        while ($state.WindowsUpdateCycle -lt $maxWindowsUpdateCycles) {
+    while ($state.WindowsUpdateCycle -lt $maxWindowsUpdateCycles) {
             $state.WindowsUpdateCycle++
             Save-State
             Write-Host " -> Krog $($state.WindowsUpdateCycle)/$maxWindowsUpdateCycles - iscem in namescam posodobitve (vkljucno z opcijskimi/gonilniki, do $updateCycleTimeoutMin min)..." -ForegroundColor Yellow
@@ -498,7 +519,6 @@ if (-not $state.WindowsUpdateDone) {
             $state.WindowsUpdateDone = $true
         }
         Save-State
-    }
 } else {
     Write-Host "`n[1/6] Windows Update ze opravljen - preskocim." -ForegroundColor DarkGray
 }
