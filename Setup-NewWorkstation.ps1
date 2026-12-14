@@ -16,10 +16,22 @@
       "Preveri za posodobitve" v Nastavitvah preko UsoClient.exe) - brez tega
       lahko WUA COM API na sveze namescenem racunalniku vrne "ni posodobitev",
       ceprav jih je v resnici veliko
+    - Med Windows Update krogom sproti izpisuje, kaj dejansko pocne (isce /
+      prenasa X posodobitev / namesca X posodobitev / ...), tako da je na
+      konzoli vidno, da ni obvisel, ne samo da "nekaj traja"; isti podatek
+      (zadnja znana aktivnost) prebere tudi Preveri-Setup.ps1 oz. -ShowStatusOnly,
+      ce skripta ravno takrat tece skrito (po restartu). Ce Windows Update
+      vseeno stalno nagaja, ga lahko tehnik rocno preskoci s parametrom
+      -SkipWindowsUpdate (korak se oznaci kot "preskocen", ostali koraki
+      nadaljujejo).
     - Ce je po katerem koli krogu Windows Update potreben restart, se
       skripta registrira za samodejno nadaljevanje po restartu in racunalnik
       ponovno zazene; po restartu nadaljuje NATANCNO tam, kjer je ostala
-      (vkljucno z nadaljevanjem Windows Update zank, ce jih se ni koncala)
+      (vkljucno z nadaljevanjem Windows Update zank, ce jih se ni koncala).
+      Ob vsakem restartu/prijavi se SAMODEJNO (brez rocnega posega) prikaze
+      trenutno stanje - loceno, vidno opravilo "SetupWorkstation-Status" se
+      sprozi ob prijavi v Windows in izpise, kateri koraki so koncani/se
+      niso, ter zadnjo aktivnost Windows Update.
     - Skripta se ob prvem zagonu sama prekopira na fiksno lokacijo
       ($env:ProgramData\Setup-Workstation), zato lahko izvorno mapo
       (npr. Downloads ali USB) po zagonu prosto pobrisete/izklopite -
@@ -28,7 +40,10 @@
     - Nastavi power plan (brez spanja/ugašanja zaslona)
     - Namesti osnovne aplikacije (Chrome, Firefox, Adobe Acrobat Reader,
       7-Zip, Zoom) preko winget - z odpornim iskanjem winget.exe, ce
-      nadaljevanje po restartu tece izven interaktivne uporabniske seje
+      nadaljevanje po restartu tece izven interaktivne uporabniske seje.
+      Ce winget za kak program odpove, se (samo takrat, "leno") namesti
+      Chocolatey in poskusi se enkrat preko njega - program se oznaci kot
+      neuspel samo, ce odpovesta OBA nacina.
     - Nastavi/odpre privzeti PDF reader
     - Zazene DISM RestoreHealth + SFC /scannow
     - Nastavi slovensko tipkovnico/vnosni jezik in (ce mozno) sistemski jezik
@@ -58,14 +73,23 @@
     ali kot enovrsticnik (PowerShell kot Administrator):
       irm https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Setup-NewWorkstation.ps1 | iex
     Dnevnik: $env:ProgramData\Setup-Workstation\setup.log
+
+    Dodatni parametri (rocni zagon delovne kopije v $env:ProgramData\Setup-Workstation):
+      -ShowStatusOnly      Samo prikaze trenutno stanje in konca (brez admin
+                           pravic) - isto, kar se samodejno prikaze ob vsaki
+                           prijavi; uporabno tudi za rocno preverjanje.
+      -SkipWindowsUpdate   Preskoci Windows Update (oznaci kot "preskocen") -
+                           uporabi, ce ta korak stalno nagaja na dolocenem
+                           racunalniku in blokira ostale korake.
 #>
 
-param([switch]$ResumedByTask)
+param([switch]$ResumedByTask, [switch]$ShowStatusOnly, [switch]$SkipWindowsUpdate)
 
 $ErrorActionPreference = "Continue"
 
 # --- Nastavljive omejitve (varovalke proti "obviseli" namestitvi) ---
 $taskName               = "SetupWorkstation-Resume"
+$statusTaskName         = "SetupWorkstation-Status"
 $stateDir               = "$env:ProgramData\Setup-Workstation"
 $stateFile              = "$stateDir\state.json"
 $logFile                = "$stateDir\setup.log"
@@ -89,6 +113,89 @@ $AteraMsiPath = "$env:TEMP\Atera-Agent.msi"
 # datoteke), se po tem URL-ju ponovno prenese ob dvigu na admin in ob
 # prestavitvi na fiksno lokacijo - ce poganjas lokalno .ps1 datoteko, to ni potrebno.
 $ScriptUrl = "https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Setup-NewWorkstation.ps1"
+
+# --- Samo prikaz stanja - brez admin pravic, brez spreminjanja cesarkoli ---
+# To poklice "SetupWorkstation-Status" naloga (glej Register-StatusTask), ki
+# se sprozi AtLogOn - zato se stanje po vsakem restartu/prijavi prikaze
+# SAMODEJNO, brez da bi tehnik moral karkoli rocno pognati ali sploh vedeti
+# za Preveri-Setup.ps1. Namensko "return" in ne "exit" - "exit" bi zaprl
+# celotno powershell.exe okno kljub "-NoExit" v nalogi, "return" pa konca
+# samo skripto in pusti okno odprto, da tehnik utegne prebrati izpis.
+if ($ShowStatusOnly) {
+    Write-Host "=================================================" -ForegroundColor Cyan
+    Write-Host "  STANJE: Setup nove delovne postaje" -ForegroundColor Cyan
+    Write-Host "=================================================`n" -ForegroundColor Cyan
+
+    if (Test-Path $stateFile) {
+        try {
+            $s = Get-Content $stateFile -Raw | ConvertFrom-Json
+            $steps = [ordered]@{
+                "1  Windows Update"     = $s.WindowsUpdateDone
+                "2  Obnovitvena tocka"  = $s.RestorePointDone
+                "3  Power plan"         = $s.PowerPlanDone
+                "4  Aplikacije"         = $s.AppsDone
+                "5  PDF default"        = $s.PdfDefaultDone
+                "6  SFC/DISM"           = $s.SystemScanDone
+                "7  Slovenscina"        = $s.SlovenscinaDone
+                "8  RustDesk"           = $s.RustDeskDone
+                "9  Atera"              = $s.AteraDone
+                "10 Namizne ikone"      = $s.IconsDone
+            }
+            foreach ($k in $steps.Keys) {
+                if ($k -eq "1  Windows Update" -and $s.WindowsUpdateSkipped) {
+                    Write-Host "[PRESKOCENO] $k (rocno, -SkipWindowsUpdate)" -ForegroundColor DarkYellow
+                } elseif ([bool]$steps[$k]) {
+                    Write-Host "[KONCANO]    $k" -ForegroundColor Green
+                } else {
+                    Write-Host "[SE NI]      $k" -ForegroundColor Yellow
+                }
+            }
+            if ($null -ne $s.WindowsUpdateCycle) {
+                Write-Host "`nWindows Update krog: $($s.WindowsUpdateCycle) / $maxWindowsUpdateCycles" -ForegroundColor Gray
+            }
+        } catch {
+            Write-Host "State datoteke ni bilo mogoce prebrati (poskodovana?): $_" -ForegroundColor Red
+        }
+    } else {
+        Write-Host "Ni state.json - setup se ni zacel na tem racunalniku, ali pa je ze uspesno koncal in se pobrisal." -ForegroundColor Green
+    }
+
+    $wuProgressFile = "$stateDir\wu-progress.txt"
+    if (Test-Path $wuProgressFile) {
+        $wuAge = (Get-Date) - (Get-Item $wuProgressFile).LastWriteTime
+        Write-Host "`nTrenutna aktivnost Windows Update: $(Get-Content $wuProgressFile -Raw)" -ForegroundColor Magenta
+        if ($wuAge.TotalMinutes -gt 10) {
+            Write-Host "(Star podatek - zadnja sprememba pred $([int]$wuAge.TotalMinutes) min, mogoce ni vec tocno.)" -ForegroundColor DarkGray
+        }
+    }
+
+    Write-Host ""
+    try {
+        Get-ScheduledTask -TaskName $taskName -ErrorAction Stop | Out-Null
+        Write-Host "CAKA NA RESTART: naloga za samodejno nadaljevanje po naslednjem zagonu JE registrirana." -ForegroundColor Yellow
+    } catch {
+        Write-Host "Ni cakajoce naloge za restart (trenutno ne caka na ponovni zagon)." -ForegroundColor Gray
+    }
+
+    Write-Host ""
+    try {
+        $running = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction Stop |
+            Where-Object { $_.CommandLine -match "Setup-NewWorkstation" -and $_.CommandLine -notmatch "ShowStatusOnly" }
+        if ($running) {
+            Write-Host "SKRIPTA RAVNO ZDAJ TECE (PID: $($running.ProcessId -join ', '))." -ForegroundColor Green
+        } else {
+            Write-Host "Skripta trenutno NE tece (mogoce caka na restart, je med restartom, ali je koncala)." -ForegroundColor Gray
+        }
+    } catch {}
+
+    if (Test-Path $logFile) {
+        Write-Host "`n--- Zadnjih 20 vrstic dnevnika ---" -ForegroundColor Cyan
+        Get-Content -Path $logFile -Tail 20 -ErrorAction SilentlyContinue
+    }
+
+    Write-Host "`n=================================================" -ForegroundColor Cyan
+    return
+}
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -140,8 +247,9 @@ if (-not (Test-Path -LiteralPath $stateFile) -and ($PSCommandPath -ine $workingC
         $runAsUser = "$env:USERDOMAIN\$env:USERNAME"
 
         $initialState = [PSCustomObject]@{
-            WindowsUpdateDone  = $false
-            WindowsUpdateCycle = 0
+            WindowsUpdateDone    = $false
+            WindowsUpdateCycle   = 0
+            WindowsUpdateSkipped = $false
             RestorePointDone   = $false
             PowerPlanDone      = $false
             AppsDone           = $false
@@ -174,8 +282,9 @@ if (Test-Path $stateFile) {
 }
 if (-not $state) {
     $state = [PSCustomObject]@{
-        WindowsUpdateDone  = $false
-        WindowsUpdateCycle = 0
+        WindowsUpdateDone    = $false
+        WindowsUpdateCycle   = 0
+        WindowsUpdateSkipped = $false
         RestorePointDone   = $false
         PowerPlanDone      = $false
         AppsDone           = $false
@@ -196,7 +305,7 @@ if (-not $state) {
 # (Slovenscina/RustDesk/Atera/ikone/geslo), jih dodaj - sicer bi $state.X = $true
 # kasneje vrglo napako "property cannot be found", ker PSCustomObject (za
 # razliko od Hashtable) ne dovoli dodajanja neobstojece lastnosti z navadnim =.
-foreach ($prop in @('SlovenscinaDone', 'RustDeskDone', 'AteraDone', 'IconsDone', 'RustDeskPwDone')) {
+foreach ($prop in @('SlovenscinaDone', 'RustDeskDone', 'AteraDone', 'IconsDone', 'RustDeskPwDone', 'WindowsUpdateSkipped')) {
     if (-not ($state.PSObject.Properties.Name -contains $prop)) {
         $state | Add-Member -NotePropertyName $prop -NotePropertyValue $false -Force
     }
@@ -223,6 +332,28 @@ function Save-State {
         $state | ConvertTo-Json | Set-Content -Path $stateFile -Force -Encoding UTF8
     } catch {
         Write-Log "Save-State ni uspel: $_" "ERROR"
+    }
+}
+
+function Register-StatusTask {
+    param([string]$RunAsUser)
+    # "Best effort" - ce to spodleti, glavni resume task (ki dejansko
+    # nadaljuje setup) ni prizadet, zato vedno klicemo iz try/catch tocke
+    # Register-ResumeTask, nikoli pred njo. Locena naloga, ki SAMO prikaze
+    # stanje (-ShowStatusOnly) - zato se po vsakem restartu/prijavi stanje
+    # pokaze SAMODEJNO. AtLogOn + Interactive, ker AtStartup naloge (tudi
+    # S4U) tecejo v neinteraktivni seji brez prikljucenega zaslona - tam
+    # vidno okno ni mozno, ne glede na -WindowStyle.
+    if (-not $RunAsUser) { return }
+    try {
+        $statusAction    = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -NoExit -File `"$workingCopy`" -ShowStatusOnly"
+        $statusTrigger   = New-ScheduledTaskTrigger -AtLogOn -User $RunAsUser
+        $statusPrincipal = New-ScheduledTaskPrincipal -UserId $RunAsUser -LogonType Interactive -RunLevel Limited
+        $statusSettings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -StartWhenAvailable
+        Register-ScheduledTask -TaskName $statusTaskName -Action $statusAction -Trigger $statusTrigger -Principal $statusPrincipal -Settings $statusSettings -Force -ErrorAction Stop | Out-Null
+        Write-Log "Status task (AtLogOn, samodejni prikaz stanja) registriran za '$RunAsUser'."
+    } catch {
+        Write-Log "Registracija status task-a ni uspela (ni kriticno): $_" "WARN"
     }
 }
 
@@ -254,6 +385,7 @@ function Register-ResumeTask {
             Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
             Write-Log "Resume task registriran kot SYSTEM (fallback)."
         }
+        Register-StatusTask -RunAsUser $RunAsUser
         return $true
     } catch {
         # ScheduledTasks PowerShell modul manjka/spodletel (izjemno redko, npr.
@@ -267,6 +399,7 @@ function Register-ResumeTask {
             schtasks.exe /Create /TN $taskName /TR $trArg /SC ONSTART /RU SYSTEM /RL HIGHEST /F | Out-Null
             if ($LASTEXITCODE -eq 0) {
                 Write-Log "Resume task registriran preko schtasks.exe (SYSTEM, fallback)."
+                Register-StatusTask -RunAsUser $RunAsUser
                 return $true
             }
             Write-Log "schtasks.exe je vrnil exit code $LASTEXITCODE." "ERROR"
@@ -280,6 +413,7 @@ function Register-ResumeTask {
 
 function Unregister-ResumeTask {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $statusTaskName -Confirm:$false -ErrorAction SilentlyContinue
 }
 
 # --- Poganjanje kode v LOCENEM procesu (ne Start-Job!) s casovno omejitvijo ---
@@ -290,7 +424,7 @@ function Unregister-ResumeTask {
 # loceni powershell.exe proces (kot pri navadnem rocnem zagonu), ki ga
 # nadzorujemo s Stop-Process, ce presega casovno omejitev.
 function Invoke-IsolatedScript {
-    param([string]$ScriptText, [int]$TimeoutSec, [string]$JobName = "Job")
+    param([string]$ScriptText, [int]$TimeoutSec, [string]$JobName = "Job", [string]$ProgressFile = $null)
     # Vse spodaj je namensko v enem velikem try/catch - ce karkoli nepricakovano
     # vrze (Start-Process, .WaitForExit, disk poln ipd.), MORA ta funkcija vrniti
     # rezultat namesto da bi podrla celotno skripto (ki nima try/catch na klicnih mestih).
@@ -308,14 +442,38 @@ $ScriptText
 @{ Status = `$__isoStatus } | ConvertTo-Json | Set-Content -LiteralPath '$resultFile' -Encoding UTF8
 "@
         Set-Content -LiteralPath $tempScript -Value $wrapped -Encoding UTF8
+        if ($ProgressFile) { Remove-Item -LiteralPath $ProgressFile -Force -ErrorAction SilentlyContinue }
 
         $proc = Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$tempScript`"" -WindowStyle Hidden -PassThru
-        $exited = $proc.WaitForExit($TimeoutSec * 1000)
-        if (-not $exited) {
-            Write-Log "'$JobName' presegel casovno omejitev ($TimeoutSec s) - prekinjam proces (PID $($proc.Id))." "WARN"
-            try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
-            Remove-Item -Path $tempScript, $resultFile -Force -ErrorAction SilentlyContinue
-            return [PSCustomObject]@{ TimedOut = $true; Status = "TIMEOUT" }
+
+        # Namesto enega samega blokirajocega WaitForExit() za celotno casovno
+        # omejitev, cakamo v kratkih 3s korakih in med njimi (ce je podan
+        # -ProgressFile) sproti izpisemo novo vsebino - da je na konzoli vidno,
+        # da proces dejansko nekaj pocne (isce/prenasa/namesca), ne da je obvisel.
+        $elapsedSec = 0
+        $lastSeen   = $null
+        $exited     = $false
+        while (-not $exited) {
+            $exited = $proc.WaitForExit(3000)
+            if ($exited) { break }
+            $elapsedSec += 3
+            if ($ProgressFile -and (Test-Path -LiteralPath $ProgressFile)) {
+                try {
+                    $cur = Get-Content -LiteralPath $ProgressFile -Raw -ErrorAction SilentlyContinue
+                    if ($cur -and $cur -ne $lastSeen) {
+                        $lastSeen = $cur
+                        Write-Host "    -> $($cur.Trim())" -ForegroundColor DarkCyan
+                        Write-Log "$JobName - napredek: $($cur.Trim())"
+                    }
+                } catch {}
+            }
+            if ($elapsedSec -ge $TimeoutSec) {
+                Write-Log "'$JobName' presegel casovno omejitev ($TimeoutSec s) - prekinjam proces (PID $($proc.Id))." "WARN"
+                try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+                Remove-Item -Path $tempScript, $resultFile -Force -ErrorAction SilentlyContinue
+                if ($ProgressFile) { Remove-Item -LiteralPath $ProgressFile -Force -ErrorAction SilentlyContinue }
+                return [PSCustomObject]@{ TimedOut = $true; Status = "TIMEOUT" }
+            }
         }
 
         $status = "NO_RESULT"
@@ -323,6 +481,7 @@ $ScriptText
             try { $status = (Get-Content $resultFile -Raw | ConvertFrom-Json).Status } catch {}
         }
         Remove-Item -Path $tempScript, $resultFile -Force -ErrorAction SilentlyContinue
+        if ($ProgressFile) { Remove-Item -LiteralPath $ProgressFile -Force -ErrorAction SilentlyContinue }
         return [PSCustomObject]@{ TimedOut = $false; Status = [string]$status }
     } catch {
         Write-Log "'$JobName' - nepricakovana napaka gostitelja: $_" "ERROR"
@@ -392,6 +551,11 @@ $__isoStatus = "OK"
 # sebi vir obvisele/neuspele namestitve). COM objekt je del vsake Windows
 # namestitve - nic ni treba prenesti ali namestiti pred uporabo.
 $wuPassScript = @'
+$__progressFile = "$env:ProgramData\Setup-Workstation\wu-progress.txt"
+function Write-WuProgress($msg) {
+    try { Set-Content -LiteralPath $__progressFile -Value $msg -Encoding UTF8 -Force } catch {}
+}
+
 $svcId = "7971f918-a847-4430-9279-4a52d1efe18d"
 try {
     $svcManager = New-Object -ComObject Microsoft.Update.ServiceManager
@@ -408,6 +572,7 @@ function Install-PendingUpdates($searchResult) {
         try { if (-not $u.EulaAccepted) { $u.AcceptEula() | Out-Null } } catch {}
         $toDownload.Add($u) | Out-Null
     }
+    Write-WuProgress "Prenasam $($toDownload.Count) posodobitev..."
     $downloader = $updateSession.CreateUpdateDownloader()
     $downloader.Updates = $toDownload
     $downloadResult = $downloader.Download()
@@ -418,6 +583,7 @@ function Install-PendingUpdates($searchResult) {
     if ($toInstall.Count -eq 0) {
         return "DOWNLOAD_FAILED (najdenih=$($searchResult.Updates.Count) downloadResultCode=$($downloadResult.ResultCode))"
     }
+    Write-WuProgress "Namescam $($toInstall.Count) posodobitev (lahko traja dolgo, po koncu morda zahteva restart)..."
     $installer = $updateSession.CreateUpdateInstaller()
     $installer.Updates = $toInstall
     $installResult = $installer.Install()
@@ -428,6 +594,7 @@ function Install-PendingUpdates($searchResult) {
     return "INSTALL_FAILED (resultCode=$($installResult.ResultCode) hresult=$($installResult.HResult))"
 }
 
+Write-WuProgress "Iscem posodobitve (lahko traja vec minut)..."
 $updateSearcher = $updateSession.CreateUpdateSearcher()
 try {
     $updateSearcher.ServerSelection = 3   # ssOthers - preko registrirane storitve (Microsoft Update) zgoraj
@@ -440,19 +607,23 @@ try {
 } catch {
     # Ce iskanje preko Microsoft Update storitve spodleti, poskusi se enkrat
     # z navadnim/privzetim iskalnikom (osnovni Windows Update, brez Office/itd.).
+    Write-WuProgress "Iskanje preko Microsoft Update ni uspelo - poskusam osnovni Windows Update..."
     $updateSearcher = $updateSession.CreateUpdateSearcher()
     $searchResult = $updateSearcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
 }
 
 if (-not $searchResult -or $searchResult.Updates.Count -eq 0) {
+    Write-WuProgress "Ni najdenih posodobitev."
     $__isoStatus = "NO_UPDATES"
 } else {
+    Write-WuProgress "Najdenih $($searchResult.Updates.Count) posodobitev."
     $__isoStatus = Install-PendingUpdates $searchResult
 }
 
 # Opcijske/gonilniske posodobitve: locen "best effort" prehod (drugacen Type
 # v iskalnem kriteriju), ki ne sme vplivati na status zgoraj, ce spodleti.
 try {
+    Write-WuProgress "Iscem opcijske/gonilniske posodobitve..."
     $driverSearcher = $updateSession.CreateUpdateSearcher()
     try {
         $driverSearcher.ServerSelection = 3
@@ -460,14 +631,16 @@ try {
     } catch {}
     $driverSearch = $driverSearcher.Search("IsInstalled=0 and IsHidden=0 and Type='Driver'")
     if ($driverSearch -and $driverSearch.Updates.Count -gt 0) {
+        Write-WuProgress "Najdenih $($driverSearch.Updates.Count) opcijskih/gonilniskih posodobitev."
         Install-PendingUpdates $driverSearch | Out-Null
     }
 } catch {}
+Write-WuProgress "Krog koncan."
 '@
 
 function Invoke-WindowsUpdatePass {
     param([int]$TimeoutSec)
-    $iso = Invoke-IsolatedScript -ScriptText $wuPassScript -TimeoutSec $TimeoutSec -JobName "WindowsUpdate-Pass"
+    $iso = Invoke-IsolatedScript -ScriptText $wuPassScript -TimeoutSec $TimeoutSec -JobName "WindowsUpdate-Pass" -ProgressFile "$stateDir\wu-progress.txt"
     if ($iso.TimedOut) {
         return [PSCustomObject]@{ TimedOut = $true; UpdatesFound = $false; NoUpdates = $false; IsError = $false; Status = "TIMEOUT" }
     }
@@ -500,8 +673,36 @@ function Get-WingetPath {
     return $null
 }
 
+# --- Chocolatey - rezervni nacin namestitve, ce winget za kak program odpove ---
+# Namensko "leno" - Chocolatey se namesti SAMO, ce in ko winget dejansko
+# spodleti za vsaj en program (ne vnaprej), da se ne izgublja casa/prometa,
+# ce winget itak vse namesti brez tezav.
+function Install-Chocolatey {
+    if (Get-Command choco.exe -ErrorAction SilentlyContinue) { return $true }
+    try {
+        Write-Host "   Nameščam Chocolatey (rezervni nacin namestitve)..." -ForegroundColor Yellow
+        Set-ExecutionPolicy Bypass -Scope Process -Force
+        [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072
+        Invoke-Expression ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
+        # Osvezi PATH za to sejo iz Machine+User scope, da se choco.exe najde brez ponovnega odpiranja lupine.
+        $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+        $ok = [bool](Get-Command choco.exe -ErrorAction SilentlyContinue)
+        if ($ok) { Write-Log "Chocolatey uspesno namescen." } else { Write-Log "Namestitev Chocolatey ni vrgla napake, a choco.exe se vseeno ni najde." "WARN" }
+        return $ok
+    } catch {
+        Write-Log "Namestitev Chocolatey ni uspela: $_" "WARN"
+        return $false
+    }
+}
+
 # --- 1. Windows Update (v zankah, dokler ni "koncne verzije" ali dosezena omejitev) ---
-if (-not $state.WindowsUpdateDone) {
+if ($SkipWindowsUpdate -and -not $state.WindowsUpdateDone) {
+    Write-Host "`n[1/10] Windows Update - PRESKOCENO (rocno, -SkipWindowsUpdate)." -ForegroundColor Yellow
+    Write-Log "Windows Update rocno preskocen (-SkipWindowsUpdate)." "WARN"
+    $state.WindowsUpdateDone    = $true
+    $state.WindowsUpdateSkipped = $true
+    Save-State
+} elseif (-not $state.WindowsUpdateDone) {
     Write-Host "`n[1/10] Windows Update" -ForegroundColor Cyan
 
     Invoke-WindowsUpdateWarmup
@@ -563,6 +764,8 @@ if (-not $state.WindowsUpdateDone) {
 
         if (-not $wuHadError -and $result.NoUpdates) {
             $state.WindowsUpdateDone = $true
+        } elseif ($wuHadError) {
+            Write-Host "Ce Windows Update stalno nagaja, lahko ta korak preskocis z: `"$workingCopy`" -SkipWindowsUpdate" -ForegroundColor Yellow
         }
         Save-State
 } else {
@@ -623,26 +826,47 @@ if (-not $state.AppsDone) {
         try { & $winget source update | Out-Null } catch {}
 
         $apps = @(
-            @{ Name = "Google Chrome";        Id = "Google.Chrome" },
-            @{ Name = "Mozilla Firefox";      Id = "Mozilla.Firefox" },
-            @{ Name = "Adobe Acrobat Reader"; Id = "Adobe.Acrobat.Reader.64-bit" },
-            @{ Name = "7-Zip";                Id = "7zip.7zip" },
-            @{ Name = "Zoom";                 Id = "Zoom.Zoom" }
+            @{ Name = "Google Chrome";        WingetId = "Google.Chrome";              ChocoId = "googlechrome" },
+            @{ Name = "Mozilla Firefox";      WingetId = "Mozilla.Firefox";            ChocoId = "firefox" },
+            @{ Name = "Adobe Acrobat Reader"; WingetId = "Adobe.Acrobat.Reader.64-bit"; ChocoId = "adobereader" },
+            @{ Name = "7-Zip";                WingetId = "7zip.7zip";                  ChocoId = "7zip" },
+            @{ Name = "Zoom";                 WingetId = "Zoom.Zoom";                  ChocoId = "zoom" }
         )
         $anyAppFailed = $false
+        $chocoReady   = $null   # $null = se ni poskusal namestiti, (ne)namesci se samo ob prvi dejanski potrebi
         foreach ($app in $apps) {
-            Write-Host " -> Namescam $($app.Name)..." -ForegroundColor Yellow
+            Write-Host " -> Namescam $($app.Name) (winget)..." -ForegroundColor Yellow
             try {
-                & $winget install --id $($app.Id) --silent --accept-package-agreements --accept-source-agreements -e
+                & $winget install --id $($app.WingetId) --silent --accept-package-agreements --accept-source-agreements -e
                 $exitCode = $LASTEXITCODE
             } catch {
-                Write-Log "winget install $($app.Id) - nepricakovana napaka: $_" "ERROR"
+                Write-Log "winget install $($app.WingetId) - nepricakovana napaka: $_" "ERROR"
                 $exitCode = -1
             }
-            Write-Log "winget install $($app.Id) -> exit code $exitCode"
+            Write-Log "winget install $($app.WingetId) -> exit code $exitCode"
+
             if ($exitCode -ne 0) {
-                Write-Host "   $($app.Name) - exit code $exitCode (glej dnevnik)." -ForegroundColor Red
-                $anyAppFailed = $true
+                Write-Host "   winget ni uspel (exit $exitCode) - poskusam se preko Chocolatey..." -ForegroundColor Yellow
+                if ($null -eq $chocoReady) { $chocoReady = Install-Chocolatey }
+                $chocoExit = -1
+                if ($chocoReady) {
+                    try {
+                        & choco.exe install $($app.ChocoId) -y --no-progress
+                        $chocoExit = $LASTEXITCODE
+                    } catch {
+                        Write-Log "choco install $($app.ChocoId) - nepricakovana napaka: $_" "ERROR"
+                    }
+                    Write-Log "choco install $($app.ChocoId) -> exit code $chocoExit"
+                } else {
+                    Write-Log "Chocolatey ni na voljo - fallback za $($app.Name) preskocen." "WARN"
+                }
+
+                if ($chocoExit -eq 0) {
+                    Write-Host "   $($app.Name) namescen preko Chocolatey." -ForegroundColor Green
+                } else {
+                    Write-Host "   $($app.Name) - winget IN Chocolatey nista uspela (glej dnevnik)." -ForegroundColor Red
+                    $anyAppFailed = $true
+                }
             }
         }
         if ($anyAppFailed) {
@@ -944,7 +1168,8 @@ if ($fullySucceeded) {
     }
 } else {
     Write-Host "`n=== Setup KONCAN Z OPOZORILI ===" -ForegroundColor Yellow
-    Write-Host "Windows Update: $($state.WindowsUpdateDone)   Restore point: $($state.RestorePointDone)   Aplikacije: $($state.AppsDone)" -ForegroundColor Yellow
+    $wuStatusText = if ($state.WindowsUpdateSkipped) { "PRESKOCEN (rocno)" } else { $state.WindowsUpdateDone }
+    Write-Host "Windows Update: $wuStatusText   Restore point: $($state.RestorePointDone)   Aplikacije: $($state.AppsDone)" -ForegroundColor Yellow
     Write-Host "Slovenscina: $($state.SlovenscinaDone)   RustDesk: $($state.RustDeskDone)   Atera: $($state.AteraDone)   Ikone: $($state.IconsDone)" -ForegroundColor Yellow
     Write-Host "Skripta se NAMENOMA NI odstranila - nekaj ni v celoti uspelo." -ForegroundColor Yellow
     Write-Host "Podrobnosti: $logFile" -ForegroundColor Yellow

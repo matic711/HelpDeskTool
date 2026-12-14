@@ -46,7 +46,9 @@ if (Test-Path $stateFile) {
         }
         foreach ($k in $steps.Keys) {
             $done = [bool]$steps[$k]
-            if ($done) {
+            if ($k -eq "1  Windows Update" -and $state.WindowsUpdateSkipped) {
+                Write-Host "[PRESKOCENO] $k (rocno, -SkipWindowsUpdate)" -ForegroundColor DarkYellow
+            } elseif ($done) {
                 Write-Host "[KONCANO]    $k" -ForegroundColor Green
             } else {
                 Write-Host "[SE NI]      $k" -ForegroundColor Yellow
@@ -60,6 +62,15 @@ if (Test-Path $stateFile) {
     }
 } else {
     Write-Host "Ni state.json datoteke - skripta se ni zacela ali je ze koncala (in se pobrisala)." -ForegroundColor Yellow
+}
+
+$wuProgressFile = "$stateDir\wu-progress.txt"
+if (Test-Path $wuProgressFile) {
+    $wuAge = (Get-Date) - (Get-Item $wuProgressFile).LastWriteTime
+    Write-Host "`nTrenutna aktivnost Windows Update: $(Get-Content $wuProgressFile -Raw)" -ForegroundColor Magenta
+    if ($wuAge.TotalMinutes -gt 10) {
+        Write-Host "(Star podatek - zadnja sprememba pred $([int]$wuAge.TotalMinutes) min, mogoce ni vec tocno.)" -ForegroundColor DarkGray
+    }
 }
 
 Write-Host ""
