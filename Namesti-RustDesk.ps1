@@ -17,10 +17,17 @@
     ki ga trenutno ni. Streznik za iskanje/relay (central.naveza.com) je
     nespremenjen in deluje enako kot prej - RustDesk se poveze preko ID-ja +
     stalnega gesla, ki ju ta skripta izpise na koncu.
-    Pozeni preko Zazeni-RustDesk.bat ali direktno v PowerShell kot Administrator.
+    Pozeni preko Zazeni-RustDesk.bat, direktno v PowerShell kot Administrator,
+    ali kot enovrsticnik (PowerShell kot Administrator):
+      irm https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Namesti-RustDesk.ps1 | iex
 #>
 
 $ErrorActionPreference = "Continue"
+
+# Ce poganjas skripto kot "irm <url> | iex" enovrsticnik (ni lokalne .ps1
+# datoteke), se po tem URL-ju ponovno prenese ob dvigu na admin - ce poganjas
+# lokalno .ps1 datoteko, to ni potrebno.
+$ScriptUrl = "https://raw.githubusercontent.com/matic711/HelpDeskTool/main/Namesti-RustDesk.ps1"
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -29,7 +36,11 @@ try {
 # --- Preveri admin pravice, ce ni, se ponovno zazeni kot admin ---
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     Write-Host "Skripta potrebuje admin pravice - ponovni zagon..." -ForegroundColor Yellow
-    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    if ($PSCommandPath) {
+        Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    } else {
+        Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoExit -ExecutionPolicy Bypass -Command `"irm '$ScriptUrl' | iex`""
+    }
     exit
 }
 
