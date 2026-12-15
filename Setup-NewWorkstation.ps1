@@ -161,6 +161,9 @@ if ($ShowStatusOnly) {
                 if ($k -eq "4  Aplikacije" -and -not [bool]$steps[$k] -and $s.AppsFailedList) {
                     Write-Host "             -> Neuspesno: $($s.AppsFailedList)" -ForegroundColor Red
                 }
+                if ($k -eq "6  SFC/DISM" -and $s.SystemScanIssues) {
+                    Write-Host "             -> Opozorilo: $($s.SystemScanIssues) (podrobnosti v CBS.log)" -ForegroundColor Red
+                }
             }
             if ($null -ne $s.WindowsUpdateCycle) {
                 Write-Host "`nWindows Update krog: $($s.WindowsUpdateCycle) / $maxWindowsUpdateCycles" -ForegroundColor Gray
@@ -268,6 +271,7 @@ if (-not (Test-Path -LiteralPath $stateFile) -and ($PSCommandPath -ine $workingC
             AppsFailedList     = ""
             PdfDefaultDone     = $false
             SystemScanDone     = $false
+            SystemScanIssues   = ""
             SlovenscinaDone    = $false
             RustDeskDone       = $false
             AteraDone          = $false
@@ -301,8 +305,10 @@ if (-not $state) {
         RestorePointDone   = $false
         PowerPlanDone      = $false
         AppsDone           = $false
+        AppsFailedList     = ""
         PdfDefaultDone     = $false
         SystemScanDone     = $false
+        SystemScanIssues   = ""
         SlovenscinaDone    = $false
         RustDeskDone       = $false
         AteraDone          = $false
@@ -318,7 +324,7 @@ if (-not $state) {
 # (Slovenscina/RustDesk/Atera/ikone/geslo), jih dodaj - sicer bi $state.X = $true
 # kasneje vrglo napako "property cannot be found", ker PSCustomObject (za
 # razliko od Hashtable) ne dovoli dodajanja neobstojece lastnosti z navadnim =.
-foreach ($prop in @('SlovenscinaDone', 'RustDeskDone', 'AteraDone', 'IconsDone', 'RustDeskPwDone', 'WindowsUpdateSkipped', 'AppsFailedList')) {
+foreach ($prop in @('SlovenscinaDone', 'RustDeskDone', 'AteraDone', 'IconsDone', 'RustDeskPwDone', 'WindowsUpdateSkipped', 'AppsFailedList', 'SystemScanIssues')) {
     if (-not ($state.PSObject.Properties.Name -contains $prop)) {
         $state | Add-Member -NotePropertyName $prop -NotePropertyValue $false -Force
     }
@@ -916,14 +922,29 @@ if (-not $state.PdfDefaultDone) {
 }
 
 # --- 6. DISM + SFC ---
+# Korak sam po sebi ne blokira koncnega pogoja (ni nujno, da je popolnoma
+# "cist" sistem pogoj za dostavo stranki), a NAMENOMA belezimo dejanske
+# exit code-e namesto da bi tiho predpostavili uspeh - da je v statusu
+# vedno jasno, ce je DISM/SFC javil tezavo (podrobnosti vedno v CBS.log).
 if (-not $state.SystemScanDone) {
     Write-Host "`n[6/10] Zazenam DISM RestoreHealth + SFC /scannow (lahko traja 10-20 min)" -ForegroundColor Cyan
     Write-Log "Sistemski pregled (DISM+SFC) zacet."
+
     DISM /Online /Cleanup-Image /RestoreHealth
+    $dismExit = $LASTEXITCODE
     sfc /scannow
+    $sfcExit = $LASTEXITCODE
+
+    if ($dismExit -ne 0 -or $sfcExit -ne 0) {
+        $state.SystemScanIssues = "DISM exit=$dismExit, SFC exit=$sfcExit"
+        Write-Host " -> Sistemski pregled koncan Z OPOZORILOM (DISM exit=$dismExit, SFC exit=$sfcExit) - podrobnosti v CBS.log." -ForegroundColor Yellow
+        Write-Log "Sistemski pregled koncan Z OPOZORILOM - DISM exit=$dismExit SFC exit=$sfcExit (preveri CBS.log)." "WARN"
+    } else {
+        $state.SystemScanIssues = ""
+        Write-Log "Sistemski pregled (DISM+SFC) koncan brez javljenih napak."
+    }
     $state.SystemScanDone = $true
     Save-State
-    Write-Log "Sistemski pregled (DISM+SFC) koncan."
 } else {
     Write-Host "`n[6/10] Sistemski pregled ze opravljen - preskocim." -ForegroundColor DarkGray
 }
@@ -1066,24 +1087,30 @@ approve-mode = 'password'
 }
 
 # --- 9. Atera RMM agent - tiha namestitev (brez ikone, ozadnji agent) ---
+# POMEMBNO (najden pravi bug): AteraDone se je prej postavil na $true
+# BREZPOGOJNO, tudi ce je msiexec vrnil napako ali je prenos vrgel izjemo -
+# zato bi skripta lahko "uspesno koncala in se pocistila", ceprav Atera
+# dejansko sploh ni bil namescen. Zdaj se AteraDone postavi SAMO ob
+# dejanskem uspehu (exit code 0/3010/1641 - vsi pomenijo uspeh, zadnja dva
+# samo zahtevata kasnejsi restart).
 if (-not $state.AteraDone) {
     Write-Host "`n[9/10] Namescam Atera agent..." -ForegroundColor Cyan
     try {
         Invoke-WebRequest -Uri $AteraMsiUrl -OutFile $AteraMsiPath -UseBasicParsing
         $proc = Start-Process msiexec.exe -ArgumentList "/i `"$AteraMsiPath`" /qn /norestart" -Wait -PassThru
-        if ($proc.ExitCode -eq 0) {
+        if ($proc.ExitCode -in @(0, 3010, 1641)) {
             Write-Host " -> Atera agent namescen." -ForegroundColor Green
-            Write-Log "Atera agent namescen."
+            Write-Log "Atera agent namescen (exit code $($proc.ExitCode))."
+            $state.AteraDone = $true
         } else {
-            Write-Host " -> Opozorilo: namestitev Atera agenta je vrnila exit code $($proc.ExitCode)." -ForegroundColor Yellow
-            Write-Log "Atera exit code $($proc.ExitCode)." "WARN"
+            Write-Host " -> NAPAKA: namestitev Atera agenta je vrnila exit code $($proc.ExitCode) - poskusil bom znova ob naslednjem zagonu." -ForegroundColor Red
+            Write-Log "Atera namestitev NEUSPESNA - exit code $($proc.ExitCode)." "ERROR"
         }
         Remove-Item -Path $AteraMsiPath -Force -ErrorAction SilentlyContinue
     } catch {
         Write-Host " -> NAPAKA pri namestitvi Atera agenta: $_" -ForegroundColor Red
         Write-Log "Napaka pri namestitvi Atera agenta: $_" "ERROR"
     }
-    $state.AteraDone = $true
     Save-State
 } else {
     Write-Host "`n[9/10] Atera agent ze namescen - preskocim." -ForegroundColor DarkGray

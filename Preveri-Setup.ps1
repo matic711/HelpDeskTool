@@ -57,6 +57,9 @@ if (Test-Path $stateFile) {
             if ($k -eq "4  Aplikacije" -and -not $done -and $state.AppsFailedList) {
                 Write-Host "             -> Neuspesno: $($state.AppsFailedList)" -ForegroundColor Red
             }
+            if ($k -eq "6  SFC/DISM" -and $state.SystemScanIssues) {
+                Write-Host "             -> Opozorilo: $($state.SystemScanIssues) (podrobnosti v CBS.log)" -ForegroundColor Red
+            }
         }
         if ($null -ne $state.WindowsUpdateCycle) {
             Write-Host "`nWindows Update krog: $($state.WindowsUpdateCycle) / 6" -ForegroundColor Gray
