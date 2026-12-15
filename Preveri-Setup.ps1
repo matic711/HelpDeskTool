@@ -43,6 +43,7 @@ if (Test-Path $stateFile) {
             "8  RustDesk"           = $state.RustDeskDone
             "9  Atera"              = $state.AteraDone
             "10 Namizne ikone"      = $state.IconsDone
+            "11 RustDesk geslo"     = $state.RustDeskPwDone
         }
         foreach ($k in $steps.Keys) {
             $done = [bool]$steps[$k]
@@ -52,6 +53,9 @@ if (Test-Path $stateFile) {
                 Write-Host "[KONCANO]    $k" -ForegroundColor Green
             } else {
                 Write-Host "[SE NI]      $k" -ForegroundColor Yellow
+            }
+            if ($k -eq "4  Aplikacije" -and -not $done -and $state.AppsFailedList) {
+                Write-Host "             -> Neuspesno: $($state.AppsFailedList)" -ForegroundColor Red
             }
         }
         if ($null -ne $state.WindowsUpdateCycle) {

@@ -50,18 +50,26 @@
     - Prenese in namesti RustDesk, nastavi streznik central.naveza.com in
       nacin stalnega gesla za VSE uporabniske profile na racunalniku
     - Prenese in tiho namesti Atera RMM agent
-    - Omogoci namizni ikoni "Ta racunalnik" in uporabnikovo mapo
-    - Sele na koncu (edini interaktivni korak v celi skripti) vprasa za
-      RustDesk geslo in izpise RustDesk ID
+    - Omogoci namizni ikoni "Ta racunalnik" in uporabnikovo mapo ter doda
+      namizne bliznjice do namescenih programov (s kopiranjem obstojece
+      Start Menu bliznjice - brez tveganega rocnega pozicioniranja), v
+      vrstnem redu, ki na svezem namizju priblizno posnema skupine
+      (brskalniki, nato ostali programi)
+    - Sele na koncu (edini interaktivni korak v celi skripti, in SAMO ce
+      skripta tece VIDNO - na skritem samodejnem nadaljevanju po restartu
+      se ta korak namenoma preskoci in izvede kasneje) vprasa za RustDesk
+      geslo, izpise RustDesk ID in ga zapise v $env:Public\Desktop\RustDesk-ID.txt
+      (brez gesla - geslo je samo izpisano na zaslon)
     - Vsak korak se oznaci kot "opravljen" SAMO ob dejanskem uspehu - ce
       kaksen korak spodleti, se ob ponovnem zagonu skripte poskusi znova
       (namesto da bi za vedno obtical kot "koncan", ceprav ni bil)
     - Skripta se POPOLNOMA POCISTI (scheduled task, state, dnevnik, izvorna
       .ps1/.bat, delovna kopija) SAMO, ce so VSI kljucni koraki (Windows
-      Update, obnovitvena tocka, aplikacije) dejansko uspeli. Ce kaj ni
-      uspelo, skripta NAMENOMA ostane na disku - poganjaj jo znova, dokler
-      se ne izpise "Setup koncan" brez opozoril. (Slovenscina/RustDesk/
-      Atera/ikone so "best effort" koraki in ne blokirajo tega pogoja.)
+      Update, obnovitvena tocka, aplikacije, RustDesk namestitev+geslo,
+      Atera) dejansko uspeli. Ce kaj ni uspelo, skripta NAMENOMA ostane na
+      disku - poganjaj jo znova, dokler se ne izpise "Setup koncan" brez
+      opozoril. (Slovenscina/ikone so "best effort" koraki in ne blokirajo
+      tega pogoja.)
 .OPOMBA
     RustDesk Address Book / prijava z racunom (podpora@naveza.com) ni del te
     skripte - za to bi bil potreben lasten RustDesk Server Pro (api-server),
@@ -140,6 +148,7 @@ if ($ShowStatusOnly) {
                 "8  RustDesk"           = $s.RustDeskDone
                 "9  Atera"              = $s.AteraDone
                 "10 Namizne ikone"      = $s.IconsDone
+                "11 RustDesk geslo"     = $s.RustDeskPwDone
             }
             foreach ($k in $steps.Keys) {
                 if ($k -eq "1  Windows Update" -and $s.WindowsUpdateSkipped) {
@@ -148,6 +157,9 @@ if ($ShowStatusOnly) {
                     Write-Host "[KONCANO]    $k" -ForegroundColor Green
                 } else {
                     Write-Host "[SE NI]      $k" -ForegroundColor Yellow
+                }
+                if ($k -eq "4  Aplikacije" -and -not [bool]$steps[$k] -and $s.AppsFailedList) {
+                    Write-Host "             -> Neuspesno: $($s.AppsFailedList)" -ForegroundColor Red
                 }
             }
             if ($null -ne $s.WindowsUpdateCycle) {
@@ -253,6 +265,7 @@ if (-not (Test-Path -LiteralPath $stateFile) -and ($PSCommandPath -ine $workingC
             RestorePointDone   = $false
             PowerPlanDone      = $false
             AppsDone           = $false
+            AppsFailedList     = ""
             PdfDefaultDone     = $false
             SystemScanDone     = $false
             SlovenscinaDone    = $false
@@ -305,7 +318,7 @@ if (-not $state) {
 # (Slovenscina/RustDesk/Atera/ikone/geslo), jih dodaj - sicer bi $state.X = $true
 # kasneje vrglo napako "property cannot be found", ker PSCustomObject (za
 # razliko od Hashtable) ne dovoli dodajanja neobstojece lastnosti z navadnim =.
-foreach ($prop in @('SlovenscinaDone', 'RustDeskDone', 'AteraDone', 'IconsDone', 'RustDeskPwDone', 'WindowsUpdateSkipped')) {
+foreach ($prop in @('SlovenscinaDone', 'RustDeskDone', 'AteraDone', 'IconsDone', 'RustDeskPwDone', 'WindowsUpdateSkipped', 'AppsFailedList')) {
     if (-not ($state.PSObject.Properties.Name -contains $prop)) {
         $state | Add-Member -NotePropertyName $prop -NotePropertyValue $false -Force
     }
@@ -832,7 +845,8 @@ if (-not $state.AppsDone) {
             @{ Name = "7-Zip";                WingetId = "7zip.7zip";                  ChocoId = "7zip" },
             @{ Name = "Zoom";                 WingetId = "Zoom.Zoom";                  ChocoId = "zoom" }
         )
-        $anyAppFailed = $false
+        $anyAppFailed  = $false
+        $failedAppNames = @()
         $chocoReady   = $null   # $null = se ni poskusal namestiti, (ne)namesci se samo ob prvi dejanski potrebi
         foreach ($app in $apps) {
             Write-Host " -> Namescam $($app.Name) (winget)..." -ForegroundColor Yellow
@@ -866,11 +880,16 @@ if (-not $state.AppsDone) {
                 } else {
                     Write-Host "   $($app.Name) - winget IN Chocolatey nista uspela (glej dnevnik)." -ForegroundColor Red
                     $anyAppFailed = $true
+                    $failedAppNames += $app.Name
                 }
             }
         }
+        # Zapisemo seznam neuspelih programov NEGLEDE na koncni izid - da je
+        # v statusu (Preveri-Setup.ps1 / -ShowStatusOnly) vidno KATERI
+        # konkretni programi manjkajo, ne samo da "Aplikacije" se niso koncane.
+        $state.AppsFailedList = ($failedAppNames -join ", ")
         if ($anyAppFailed) {
-            Write-Host "En ali vec programov se ni namestilo - poskusil bom znova ob naslednjem zagonu skripte." -ForegroundColor Yellow
+            Write-Host "En ali vec programov se ni namestilo: $($state.AppsFailedList) - poskusil bom znova ob naslednjem zagonu skripte." -ForegroundColor Yellow
         } else {
             $state.AppsDone = $true
         }
@@ -1070,16 +1089,62 @@ if (-not $state.AteraDone) {
     Write-Host "`n[9/10] Atera agent ze namescen - preskocim." -ForegroundColor DarkGray
 }
 
-# --- 10. Namizne ikone - "Ta racunalnik" in uporabnikova mapa ---
+# --- 10. Namizne ikone - "Ta racunalnik" + uporabnikova mapa + bliznjice namescenih programov ---
 if (-not $state.IconsDone) {
-    Write-Host "`n[10/10] Omogocam namizne ikone (Ta racunalnik, uporabnikova mapa)..." -ForegroundColor Cyan
+    Write-Host "`n[10/10] Omogocam namizne ikone (Ta racunalnik, uporabnikova mapa, programi)..." -ForegroundColor Cyan
     try {
         $iconsPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel"
         New-Item -Path $iconsPath -Force -ErrorAction SilentlyContinue | Out-Null
         Set-ItemProperty -Path $iconsPath -Name "{20D04FE0-3AEA-1069-A2D8-08002B30309D}" -Value 0 -Type DWord -Force  # Ta racunalnik
         Set-ItemProperty -Path $iconsPath -Name "{59031a47-3f72-44a7-89c5-5595fe6b30ee}" -Value 0 -Type DWord -Force  # Uporabnikova mapa
-        Write-Host " -> Ikoni omogoceni (natancno pozicijo uredite rocno z vlecenjem)." -ForegroundColor Green
-        Write-Log "Namizne ikone omogocene."
+        Write-Log "Namizne ikone (Ta racunalnik, uporabnikova mapa) omogocene."
+
+        # Bliznjice do namescenih programov na namizje - SAMO s kopiranjem
+        # ze obstojece Start Menu bliznjice (namestilni program jo skoraj
+        # vedno naredi, tudi ko tiha/silent namestitev na namizje ne doda
+        # nicesar) - NAMENOMA brez tocnih koordinat/pozicij (odvisno od
+        # locljivosti/DPI, ni 100% zanesljivo). Namesto tega jih ustvarimo
+        # v DOLOCENEM VRSTNEM REDU: na svezem/praznem namizju (nov
+        # racunalnik - natanko nas primer) jih Windows samodejno zlozi v
+        # mrezo po vrstnem redu nastajanja, zato "najprej brskalniki, nato
+        # ostali programi" priblizno posnema zeleno razporeditev v
+        # skupinah, brez ikakrsnega tveganja za sam izgled namizja.
+        function Copy-StartMenuShortcutToDesktop {
+            param([string]$NamePattern, [string]$DesktopName)
+            try {
+                $searchRoots = @(
+                    "$env:ProgramData\Microsoft\Windows\Start Menu\Programs",
+                    "$env:AppData\Microsoft\Windows\Start Menu\Programs"
+                )
+                $src = $null
+                foreach ($root in $searchRoots) {
+                    if (-not (Test-Path $root)) { continue }
+                    $src = Get-ChildItem -Path $root -Filter "*.lnk" -Recurse -ErrorAction SilentlyContinue |
+                        Where-Object { $_.BaseName -match $NamePattern } | Select-Object -First 1
+                    if ($src) { break }
+                }
+                if (-not $src) { return $false }
+                Copy-Item -LiteralPath $src.FullName -Destination (Join-Path "$env:Public\Desktop" "$DesktopName.lnk") -Force
+                return $true
+            } catch { return $false }
+        }
+
+        $shortcutGroups = @(
+            @{ Pattern = "Chrome";          Label = "Google Chrome" },
+            @{ Pattern = "Firefox";         Label = "Mozilla Firefox" },
+            @{ Pattern = "Zoom";            Label = "Zoom" },
+            @{ Pattern = "Acrobat";         Label = "Adobe Acrobat Reader" },
+            @{ Pattern = "7-?Zip";          Label = "7-Zip File Manager" }
+        )
+        foreach ($g in $shortcutGroups) {
+            if (Copy-StartMenuShortcutToDesktop -NamePattern $g.Pattern -DesktopName $g.Label) {
+                Write-Log "Namizna bliznjica ustvarjena: $($g.Label)."
+            } else {
+                Write-Log "Namizne bliznjice za '$($g.Label)' ni bilo mogoce najti/ustvariti (morda ni namescen)." "WARN"
+            }
+        }
+
+        Write-Host " -> Ikoni in bliznjice pripravljeni (natancno pozicijo po potrebi uredite rocno z vlecenjem)." -ForegroundColor Green
 
         Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 2
@@ -1095,7 +1160,19 @@ if (-not $state.IconsDone) {
 }
 
 # --- RustDesk geslo + ID - EDINI INTERAKTIVNI KORAK V CELI SKRIPTI, NAMENOMA NA KONCU ---
-if ((Test-Path $RD_EXE) -and -not $state.RustDeskPwDone) {
+# POMEMBNO (najdeno na terenu): ce skripta ravno zdaj tece SKRITO (samodejno
+# nadaljevanje po restartu, -ResumedByTask, -WindowStyle Hidden), Read-Host
+# NIKOGAR ne more vprasati - v praksi se proces tiho obesi do
+# ExecutionTimeLimit (6h), uporabniku pa je videti, kot da je ta korak
+# "izpustila". Zato ta korak v skritem teku namerno PRESKOCIMO (ne
+# poskusimo in ne oznacimo kot koncan) - izvede se ob naslednjem VIDNEM
+# (rocnem) zagonu, ker spodnji $fullySucceeded namenoma caka nanj.
+$needRustDeskPw = (Test-Path $RD_EXE) -and -not $state.RustDeskPwDone
+
+if ($needRustDeskPw -and $ResumedByTask) {
+    Write-Host "`nRustDesk geslo: skripta tece skrito (po restartu) - ta korak zahteva rocno prisotnost, zato ga preskakujem. Izvede se ob naslednjem rocnem zagonu." -ForegroundColor Yellow
+    Write-Log "RustDesk geslo PRESKOCENO - skripta tece skrito (-ResumedByTask)." "WARN"
+} elseif ($needRustDeskPw) {
     Write-Host "`n=================================================" -ForegroundColor Cyan
     Write-Host "  NASTAVITEV GESLA ZA RUSTDESK" -ForegroundColor Cyan
     Write-Host "=================================================`n" -ForegroundColor Cyan
@@ -1123,6 +1200,17 @@ if ((Test-Path $RD_EXE) -and -not $state.RustDeskPwDone) {
     Write-Host "=================================================`n" -ForegroundColor Green
     Write-Log "RustDesk ID=$RD_ID geslo nastavljeno."
 
+    # Zapis ID-ja na javno namizje, da ne izgine, ko se okno/konzola zapre
+    # ali ko se skripta ob koncu pocisti - NAMENOMA brez gesla (varnost).
+    try {
+        $rdNotePath = "$env:Public\Desktop\RustDesk-ID.txt"
+        "RustDesk ID: $RD_ID`r`nNastavljeno: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')`r`n(Geslo ni zapisano tukaj - je bilo samo izpisano na zaslon ob nastavitvi.)" |
+            Set-Content -LiteralPath $rdNotePath -Encoding UTF8 -Force
+        Write-Log "RustDesk ID zapisan v '$rdNotePath'."
+    } catch {
+        Write-Log "Zapis RustDesk ID na namizje ni uspel: $_" "WARN"
+    }
+
     $state.RustDeskPwDone = $true
     Save-State
 } elseif (-not (Test-Path $RD_EXE)) {
@@ -1130,10 +1218,11 @@ if ((Test-Path $RD_EXE) -and -not $state.RustDeskPwDone) {
 }
 
 # --- Povzetek + pogojno ciscenje ---
-# RustDesk/Atera sta tu namensko kljucna (celoten smisel te skripte za IT
-# ekipo), Slovenscina/ikone pa ostajata "best effort" (kozmeticno, odvisno
-# od interneta/reboot-a za popoln ucinek) in ne blokirata ciscenja.
-$fullySucceeded = $state.WindowsUpdateDone -and $state.RestorePointDone -and $state.AppsDone -and $state.RustDeskDone -and $state.AteraDone
+# RustDesk/Atera/RustDesk geslo so tu namensko kljucni (celoten smisel te
+# skripte za IT ekipo), Slovenscina/ikone pa ostajata "best effort"
+# (kozmeticno, odvisno od interneta/reboot-a za popoln ucinek) in ne
+# blokirata ciscenja.
+$fullySucceeded = $state.WindowsUpdateDone -and $state.RestorePointDone -and $state.AppsDone -and $state.RustDeskDone -and $state.AteraDone -and $state.RustDeskPwDone
 
 if ($fullySucceeded) {
     Write-Host "`n=== Setup koncan ===" -ForegroundColor Green
@@ -1170,9 +1259,12 @@ if ($fullySucceeded) {
     Write-Host "`n=== Setup KONCAN Z OPOZORILI ===" -ForegroundColor Yellow
     $wuStatusText = if ($state.WindowsUpdateSkipped) { "PRESKOCEN (rocno)" } else { $state.WindowsUpdateDone }
     Write-Host "Windows Update: $wuStatusText   Restore point: $($state.RestorePointDone)   Aplikacije: $($state.AppsDone)" -ForegroundColor Yellow
-    Write-Host "Slovenscina: $($state.SlovenscinaDone)   RustDesk: $($state.RustDeskDone)   Atera: $($state.AteraDone)   Ikone: $($state.IconsDone)" -ForegroundColor Yellow
+    Write-Host "Slovenscina: $($state.SlovenscinaDone)   RustDesk: $($state.RustDeskDone)   Atera: $($state.AteraDone)   Ikone: $($state.IconsDone)   RustDesk geslo: $($state.RustDeskPwDone)" -ForegroundColor Yellow
+    if ($state.AppsFailedList) {
+        Write-Host "Neuspesni programi: $($state.AppsFailedList)" -ForegroundColor Yellow
+    }
     Write-Host "Skripta se NAMENOMA NI odstranila - nekaj ni v celoti uspelo." -ForegroundColor Yellow
     Write-Host "Podrobnosti: $logFile" -ForegroundColor Yellow
     Write-Host "Znova zazeni Zazeni-Setup.bat (ali to skripto v $stateDir), da poskusi neuspele korake se enkrat." -ForegroundColor Yellow
-    Write-Log "Setup koncan Z OPOZORILI - ni se pocistil. WindowsUpdateDone=$($state.WindowsUpdateDone) RestorePointDone=$($state.RestorePointDone) AppsDone=$($state.AppsDone) RustDeskDone=$($state.RustDeskDone) AteraDone=$($state.AteraDone)" "WARN"
+    Write-Log "Setup koncan Z OPOZORILI - ni se pocistil. WindowsUpdateDone=$($state.WindowsUpdateDone) RestorePointDone=$($state.RestorePointDone) AppsDone=$($state.AppsDone) RustDeskDone=$($state.RustDeskDone) AteraDone=$($state.AteraDone) RustDeskPwDone=$($state.RustDeskPwDone)" "WARN"
 }
