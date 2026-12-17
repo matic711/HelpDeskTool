@@ -37,6 +37,9 @@
       (npr. Downloads ali USB) po zagonu prosto pobrisete/izklopite -
       nadaljevanje po restartu ne bo prizadeto
     - Ustvari obnovitveno tocko "naveza-YYYY-MM-dd"
+    - Prenese in tiho namesti Atera RMM agent (namenoma takoj po obnovitveni
+      tocki - da je racunalnik cim prej pod nadzorom/monitoringom, ne sele
+      na koncu)
     - Nastavi power plan (brez spanja/ugašanja zaslona)
     - Namesti osnovne aplikacije (Chrome, Firefox, Adobe Acrobat Reader,
       7-Zip, Zoom) preko winget - z odpornim iskanjem winget.exe, ce
@@ -49,7 +52,6 @@
     - Nastavi slovensko tipkovnico/vnosni jezik in (ce mozno) sistemski jezik
     - Prenese in namesti RustDesk, nastavi streznik central.naveza.com in
       nacin stalnega gesla za VSE uporabniske profile na racunalniku
-    - Prenese in tiho namesti Atera RMM agent
     - Omogoci namizni ikoni "Ta racunalnik" in uporabnikovo mapo ter doda
       namizne bliznjice do namescenih programov (s kopiranjem obstojece
       Start Menu bliznjice - brez tveganega rocnega pozicioniranja), v
@@ -140,13 +142,13 @@ if ($ShowStatusOnly) {
             $steps = [ordered]@{
                 "1  Windows Update"     = $s.WindowsUpdateDone
                 "2  Obnovitvena tocka"  = $s.RestorePointDone
-                "3  Power plan"         = $s.PowerPlanDone
-                "4  Aplikacije"         = $s.AppsDone
-                "5  PDF default"        = $s.PdfDefaultDone
-                "6  SFC/DISM"           = $s.SystemScanDone
-                "7  Slovenscina"        = $s.SlovenscinaDone
-                "8  RustDesk"           = $s.RustDeskDone
-                "9  Atera"              = $s.AteraDone
+                "3  Atera"              = $s.AteraDone
+                "4  Power plan"         = $s.PowerPlanDone
+                "5  Aplikacije"         = $s.AppsDone
+                "6  PDF default"        = $s.PdfDefaultDone
+                "7  SFC/DISM"           = $s.SystemScanDone
+                "8  Slovenscina"        = $s.SlovenscinaDone
+                "9  RustDesk"           = $s.RustDeskDone
                 "10 Namizne ikone"      = $s.IconsDone
                 "11 RustDesk geslo"     = $s.RustDeskPwDone
             }
@@ -158,10 +160,10 @@ if ($ShowStatusOnly) {
                 } else {
                     Write-Host "[SE NI]      $k" -ForegroundColor Yellow
                 }
-                if ($k -eq "4  Aplikacije" -and -not [bool]$steps[$k] -and $s.AppsFailedList) {
+                if ($k -eq "5  Aplikacije" -and -not [bool]$steps[$k] -and $s.AppsFailedList) {
                     Write-Host "             -> Neuspesno: $($s.AppsFailedList)" -ForegroundColor Red
                 }
-                if ($k -eq "6  SFC/DISM" -and $s.SystemScanIssues) {
+                if ($k -eq "7  SFC/DISM" -and $s.SystemScanIssues) {
                     Write-Host "             -> Opozorilo: $($s.SystemScanIssues) (podrobnosti v CBS.log)" -ForegroundColor Red
                 }
             }
@@ -821,9 +823,39 @@ if (-not $state.RestorePointDone) {
     Write-Host "`n[2/10] Obnovitvena tocka ze ustvarjena - preskocim." -ForegroundColor DarkGray
 }
 
-# --- 3. Power plan ---
+# --- 3. Atera RMM agent - tiha namestitev (brez ikone, ozadnji agent) ---
+# POMEMBNO (najden pravi bug): AteraDone se je prej postavil na $true
+# BREZPOGOJNO, tudi ce je msiexec vrnil napako ali je prenos vrgel izjemo -
+# zato bi skripta lahko "uspesno koncala in se pocistila", ceprav Atera
+# dejansko sploh ni bil namescen. Zdaj se AteraDone postavi SAMO ob
+# dejanskem uspehu (exit code 0/3010/1641 - vsi pomenijo uspeh, zadnja dva
+# samo zahtevata kasnejsi restart).
+if (-not $state.AteraDone) {
+    Write-Host "`n[3/10] Namescam Atera agent..." -ForegroundColor Cyan
+    try {
+        Invoke-WebRequest -Uri $AteraMsiUrl -OutFile $AteraMsiPath -UseBasicParsing
+        $proc = Start-Process msiexec.exe -ArgumentList "/i `"$AteraMsiPath`" /qn /norestart" -Wait -PassThru
+        if ($proc.ExitCode -in @(0, 3010, 1641)) {
+            Write-Host " -> Atera agent namescen." -ForegroundColor Green
+            Write-Log "Atera agent namescen (exit code $($proc.ExitCode))."
+            $state.AteraDone = $true
+        } else {
+            Write-Host " -> NAPAKA: namestitev Atera agenta je vrnila exit code $($proc.ExitCode) - poskusil bom znova ob naslednjem zagonu." -ForegroundColor Red
+            Write-Log "Atera namestitev NEUSPESNA - exit code $($proc.ExitCode)." "ERROR"
+        }
+        Remove-Item -Path $AteraMsiPath -Force -ErrorAction SilentlyContinue
+    } catch {
+        Write-Host " -> NAPAKA pri namestitvi Atera agenta: $_" -ForegroundColor Red
+        Write-Log "Napaka pri namestitvi Atera agenta: $_" "ERROR"
+    }
+    Save-State
+} else {
+    Write-Host "`n[3/10] Atera agent ze namescen - preskocim." -ForegroundColor DarkGray
+}
+
+# --- 4. Power plan ---
 if (-not $state.PowerPlanDone) {
-    Write-Host "`n[3/10] Nastavljam power plan (High performance, brez spanja)" -ForegroundColor Cyan
+    Write-Host "`n[4/10] Nastavljam power plan (High performance, brez spanja)" -ForegroundColor Cyan
     powercfg /change monitor-timeout-ac 0
     powercfg /change standby-timeout-ac 0
     try { powercfg /setactive SCHEME_MIN } catch {}
@@ -831,12 +863,12 @@ if (-not $state.PowerPlanDone) {
     Save-State
     Write-Log "Power plan nastavljen."
 } else {
-    Write-Host "`n[3/10] Power plan ze nastavljen - preskocim." -ForegroundColor DarkGray
+    Write-Host "`n[4/10] Power plan ze nastavljen - preskocim." -ForegroundColor DarkGray
 }
 
-# --- 4. Namestitev aplikacij preko winget ---
+# --- 5. Namestitev aplikacij preko winget ---
 if (-not $state.AppsDone) {
-    Write-Host "`n[4/10] Namescam aplikacije preko winget" -ForegroundColor Cyan
+    Write-Host "`n[5/10] Namescam aplikacije preko winget" -ForegroundColor Cyan
     $winget = Get-WingetPath
     if (-not $winget) {
         Write-Host "winget ni na voljo v tem kontekstu - poskusil bom znova ob naslednjem zagonu skripte." -ForegroundColor Yellow
@@ -902,12 +934,12 @@ if (-not $state.AppsDone) {
     }
     Save-State
 } else {
-    Write-Host "`n[4/10] Aplikacije ze namescene - preskocim." -ForegroundColor DarkGray
+    Write-Host "`n[5/10] Aplikacije ze namescene - preskocim." -ForegroundColor DarkGray
 }
 
-# --- 5. Privzeti PDF reader = Adobe Acrobat Reader ---
+# --- 6. Privzeti PDF reader = Adobe Acrobat Reader ---
 if (-not $state.PdfDefaultDone) {
-    Write-Host "`n[5/10] Nastavljam Adobe Acrobat Reader kot privzet PDF reader" -ForegroundColor Cyan
+    Write-Host "`n[6/10] Nastavljam Adobe Acrobat Reader kot privzet PDF reader" -ForegroundColor Cyan
     # Opomba: popolna nastavitev privzetih programov v Win10/11 zahteva potrditev uporabnika
     # (Microsoft namerno onemogoca tiho spreminjanje default apps), spodaj samo poskus,
     # ki je smiseln le, ce tece v interaktivni uporabniski seji.
@@ -918,16 +950,16 @@ if (-not $state.PdfDefaultDone) {
     $state.PdfDefaultDone = $true
     Save-State
 } else {
-    Write-Host "`n[5/10] PDF default ze nastavljen - preskocim." -ForegroundColor DarkGray
+    Write-Host "`n[6/10] PDF default ze nastavljen - preskocim." -ForegroundColor DarkGray
 }
 
-# --- 6. DISM + SFC ---
+# --- 7. DISM + SFC ---
 # Korak sam po sebi ne blokira koncnega pogoja (ni nujno, da je popolnoma
 # "cist" sistem pogoj za dostavo stranki), a NAMENOMA belezimo dejanske
 # exit code-e namesto da bi tiho predpostavili uspeh - da je v statusu
 # vedno jasno, ce je DISM/SFC javil tezavo (podrobnosti vedno v CBS.log).
 if (-not $state.SystemScanDone) {
-    Write-Host "`n[6/10] Zazenam DISM RestoreHealth + SFC /scannow (lahko traja 10-20 min)" -ForegroundColor Cyan
+    Write-Host "`n[7/10] Zazenam DISM RestoreHealth + SFC /scannow (lahko traja 10-20 min)" -ForegroundColor Cyan
     Write-Log "Sistemski pregled (DISM+SFC) zacet."
 
     DISM /Online /Cleanup-Image /RestoreHealth
@@ -946,12 +978,12 @@ if (-not $state.SystemScanDone) {
     $state.SystemScanDone = $true
     Save-State
 } else {
-    Write-Host "`n[6/10] Sistemski pregled ze opravljen - preskocim." -ForegroundColor DarkGray
+    Write-Host "`n[7/10] Sistemski pregled ze opravljen - preskocim." -ForegroundColor DarkGray
 }
 
-# --- 7. Slovenscina - sistemski jezik + tipkovnica ---
+# --- 8. Slovenscina - sistemski jezik + tipkovnica ---
 if (-not $state.SlovenscinaDone) {
-    Write-Host "`n[7/10] Nastavljam slovensko tipkovnico in sistemski jezik..." -ForegroundColor Cyan
+    Write-Host "`n[8/10] Nastavljam slovensko tipkovnico in sistemski jezik..." -ForegroundColor Cyan
     try {
         $langList = New-WinUserLanguageList sl-SI
         Set-WinUserLanguageList -LanguageList $langList -Force -ErrorAction Stop
@@ -981,12 +1013,12 @@ if (-not $state.SlovenscinaDone) {
     $state.SlovenscinaDone = $true
     Save-State
 } else {
-    Write-Host "`n[7/10] Slovenscina ze nastavljena - preskocim." -ForegroundColor DarkGray
+    Write-Host "`n[8/10] Slovenscina ze nastavljena - preskocim." -ForegroundColor DarkGray
 }
 
-# --- 8. RustDesk - prenos, namestitev, konfiguracija za VSE uporabniske profile ---
+# --- 9. RustDesk - prenos, namestitev, konfiguracija za VSE uporabniske profile ---
 if (-not $state.RustDeskDone) {
-    Write-Host "`n[8/10] RustDesk" -ForegroundColor Cyan
+    Write-Host "`n[9/10] RustDesk" -ForegroundColor Cyan
 
     if (Test-Path $RD_EXE) {
         Write-Host " -> RustDesk je ze namescen, samo konfiguriram." -ForegroundColor Gray
@@ -1083,37 +1115,7 @@ approve-mode = 'password'
     }
     Save-State
 } else {
-    Write-Host "`n[8/10] RustDesk ze nastavljen - preskocim." -ForegroundColor DarkGray
-}
-
-# --- 9. Atera RMM agent - tiha namestitev (brez ikone, ozadnji agent) ---
-# POMEMBNO (najden pravi bug): AteraDone se je prej postavil na $true
-# BREZPOGOJNO, tudi ce je msiexec vrnil napako ali je prenos vrgel izjemo -
-# zato bi skripta lahko "uspesno koncala in se pocistila", ceprav Atera
-# dejansko sploh ni bil namescen. Zdaj se AteraDone postavi SAMO ob
-# dejanskem uspehu (exit code 0/3010/1641 - vsi pomenijo uspeh, zadnja dva
-# samo zahtevata kasnejsi restart).
-if (-not $state.AteraDone) {
-    Write-Host "`n[9/10] Namescam Atera agent..." -ForegroundColor Cyan
-    try {
-        Invoke-WebRequest -Uri $AteraMsiUrl -OutFile $AteraMsiPath -UseBasicParsing
-        $proc = Start-Process msiexec.exe -ArgumentList "/i `"$AteraMsiPath`" /qn /norestart" -Wait -PassThru
-        if ($proc.ExitCode -in @(0, 3010, 1641)) {
-            Write-Host " -> Atera agent namescen." -ForegroundColor Green
-            Write-Log "Atera agent namescen (exit code $($proc.ExitCode))."
-            $state.AteraDone = $true
-        } else {
-            Write-Host " -> NAPAKA: namestitev Atera agenta je vrnila exit code $($proc.ExitCode) - poskusil bom znova ob naslednjem zagonu." -ForegroundColor Red
-            Write-Log "Atera namestitev NEUSPESNA - exit code $($proc.ExitCode)." "ERROR"
-        }
-        Remove-Item -Path $AteraMsiPath -Force -ErrorAction SilentlyContinue
-    } catch {
-        Write-Host " -> NAPAKA pri namestitvi Atera agenta: $_" -ForegroundColor Red
-        Write-Log "Napaka pri namestitvi Atera agenta: $_" "ERROR"
-    }
-    Save-State
-} else {
-    Write-Host "`n[9/10] Atera agent ze namescen - preskocim." -ForegroundColor DarkGray
+    Write-Host "`n[9/10] RustDesk ze nastavljen - preskocim." -ForegroundColor DarkGray
 }
 
 # --- 10. Namizne ikone - "Ta racunalnik" + uporabnikova mapa + bliznjice namescenih programov ---

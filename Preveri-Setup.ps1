@@ -35,13 +35,13 @@ if (Test-Path $stateFile) {
         $steps = [ordered]@{
             "1  Windows Update"     = $state.WindowsUpdateDone
             "2  Obnovitvena tocka"  = $state.RestorePointDone
-            "3  Power plan"         = $state.PowerPlanDone
-            "4  Aplikacije"         = $state.AppsDone
-            "5  PDF default"        = $state.PdfDefaultDone
-            "6  SFC/DISM"           = $state.SystemScanDone
-            "7  Slovenscina"        = $state.SlovenscinaDone
-            "8  RustDesk"           = $state.RustDeskDone
-            "9  Atera"              = $state.AteraDone
+            "3  Atera"              = $state.AteraDone
+            "4  Power plan"         = $state.PowerPlanDone
+            "5  Aplikacije"         = $state.AppsDone
+            "6  PDF default"        = $state.PdfDefaultDone
+            "7  SFC/DISM"           = $state.SystemScanDone
+            "8  Slovenscina"        = $state.SlovenscinaDone
+            "9  RustDesk"           = $state.RustDeskDone
             "10 Namizne ikone"      = $state.IconsDone
             "11 RustDesk geslo"     = $state.RustDeskPwDone
         }
@@ -54,10 +54,10 @@ if (Test-Path $stateFile) {
             } else {
                 Write-Host "[SE NI]      $k" -ForegroundColor Yellow
             }
-            if ($k -eq "4  Aplikacije" -and -not $done -and $state.AppsFailedList) {
+            if ($k -eq "5  Aplikacije" -and -not $done -and $state.AppsFailedList) {
                 Write-Host "             -> Neuspesno: $($state.AppsFailedList)" -ForegroundColor Red
             }
-            if ($k -eq "6  SFC/DISM" -and $state.SystemScanIssues) {
+            if ($k -eq "7  SFC/DISM" -and $state.SystemScanIssues) {
                 Write-Host "             -> Opozorilo: $($state.SystemScanIssues) (podrobnosti v CBS.log)" -ForegroundColor Red
             }
         }
